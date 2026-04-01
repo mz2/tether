@@ -78,7 +78,7 @@ pub fn strip_actor_path(url: &str) -> String {
 
 // ─── Native implementation ───────────────────────────────────────────────────
 
-#[cfg(feature = "native")]
+#[cfg(all(feature = "native", not(feature = "wasm")))]
 async fn resolve_actor(base_url: &str, room_name: &str) -> Result<String, SyncError> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
@@ -240,7 +240,7 @@ fn extract_actor_id(json: &str) -> Result<String, SyncError> {
 }
 
 /// Parse actor_id from a raw HTTP response (native only).
-#[cfg(feature = "native")]
+#[cfg(all(feature = "native", not(feature = "wasm")))]
 fn parse_actor_id_from_response(response: &[u8]) -> Result<String, SyncError> {
     let response_str = String::from_utf8_lossy(response);
 
