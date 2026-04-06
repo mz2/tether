@@ -26,7 +26,8 @@ defmodule OrbiterSync.MixProject do
       {:websock_adapter, "~> 0.5"},
       {:jason, "~> 1.4"},
       {:postgrex, "~> 0.19"},
-      {:plug_cowboy, "~> 2.7", only: :test}
+      {:plug_cowboy, "~> 2.7", only: :test},
+      {:corsica, "~> 2.1"}
     ]
   end
 end

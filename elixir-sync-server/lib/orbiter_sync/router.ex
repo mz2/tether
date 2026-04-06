@@ -9,6 +9,15 @@ defmodule OrbiterSync.Router do
   use Plug.Router
 
   plug Plug.Logger
+  plug Corsica,
+    origins: [
+      "https://orbiter.audio",
+      ~r/^https:\/\/.*\.tonefield\.pages\.dev$/,
+      ~r/^https?:\/\/localhost(:\d+)?$/,
+      ~r/^https?:\/\/127\.0\.0\.1(:\d+)?$/
+    ],
+    allow_methods: ~w(GET PUT POST OPTIONS),
+    allow_headers: ~w(content-type)
   plug :match
   plug :dispatch
 
