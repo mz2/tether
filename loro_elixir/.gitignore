@@ -1,0 +1,16 @@
+# Elixir
+/_build/
+/deps/
+/doc/
+*.ez
+
+# Rust NIF build artifacts
+/native/loro_nif/target/
+/priv/native/
+
+# Generated on crash
+erl_crash.dump
+
+# IDE
+.elixir_ls/
+.vscode/
