@@ -53,7 +53,7 @@ impl<T: Transport + 'static> SyncClient<T> {
     ///
     /// # Arguments
     ///
-    /// * `url` - The WebSocket URL of the sync server (e.g., "ws://localhost:6420/actors/room")
+    /// * `url` - The WebSocket URL of the sync server (e.g., "ws://localhost:9000/ws")
     pub fn new(url: &str) -> Self {
         Self {
             url: url.to_string(),
@@ -65,28 +65,12 @@ impl<T: Transport + 'static> SyncClient<T> {
     }
 
     /// Connect to the sync server.
-    ///
-    /// For RivetKit URLs, this only marks the client as ready — the actual
-    /// WebSocket connection is established in [`join_room`] after resolving
-    /// the actor.
     pub async fn connect(&mut self) -> Result<(), SyncError> {
         if self.connected.load(Ordering::SeqCst) {
             return Ok(());
         }
 
         info!(url = %self.url, "Connecting to sync server");
-
-        // For RivetKit, defer the actual WebSocket connection to join_room()
-        if crate::rivetkit::is_rivetkit_url(&self.url) {
-            self.connected.store(true, Ordering::SeqCst);
-            let conn_id = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            self.connection_id.store(conn_id, Ordering::SeqCst);
-            info!("RivetKit URL detected — connection deferred to join_room");
-            return Ok(());
-        }
 
         let (transport, receiver) = T::connect(&self.url).await?;
         let transport = Arc::new(RwLock::new(transport));
@@ -149,9 +133,8 @@ impl<T: Transport + 'static> SyncClient<T> {
 
     /// Join a collaboration room.
     ///
-    /// For RivetKit servers, this resolves the actor via HTTP first, then
-    /// reconnects the WebSocket to the gateway URL. For plain WebSocket
-    /// servers (e.g. loro-sync-server), it sends a room join message.
+    /// Sends a room join message to the server and returns a `RoomHandle`
+    /// for interacting with the room.
     ///
     /// # Arguments
     ///
@@ -171,45 +154,6 @@ impl<T: Transport + 'static> SyncClient<T> {
         }
 
         info!(room_id = %room_id, "Joining room");
-
-        // For RivetKit URLs, we need to resolve the actor first and reconnect
-        // to the gateway WebSocket URL, since RivetKit routes per-actor.
-        if crate::rivetkit::is_rivetkit_url(&self.url) {
-            let base = crate::rivetkit::strip_actor_path(&self.url);
-            let gateway_url = crate::rivetkit::resolve_gateway_ws_url(&base, room_id).await?;
-
-            info!(gateway_url = %gateway_url, "Reconnecting to RivetKit gateway");
-
-            // Close existing connection and reconnect to gateway
-            if let Some(transport) = &self.transport {
-                let _ = transport.write().await.close().await;
-            }
-
-            let (transport, receiver) = T::connect(&gateway_url).await?;
-            let transport = Arc::new(RwLock::new(transport));
-
-            let (event_tx, event_rx) = mpsc::unbounded_channel();
-            self.transport = Some(transport.clone());
-            self.event_tx = Some(event_tx.clone());
-
-            let connected = Arc::new(AtomicBool::new(true));
-            tokio::spawn(Self::event_loop(transport.clone(), receiver, event_rx, connected));
-
-            // RivetKit rooms don't need a join message — the actor IS the room
-            let (room_event_tx, room_event_rx) = mpsc::unbounded_channel();
-            let handle = RoomHandle {
-                room_id: room_id.to_string(),
-                doc,
-                _transport: transport,
-                event_tx,
-                room_event_rx: RwLock::new(room_event_rx),
-                _room_event_tx: room_event_tx,
-                connection_id: self.connection_id.load(Ordering::SeqCst),
-            };
-
-            info!(room_id = %room_id, "Joined RivetKit room");
-            return Ok(handle);
-        }
 
         let transport = self
             .transport
@@ -421,7 +365,7 @@ mod tests {
     #[tokio::test]
     async fn test_client_creation() {
         let client: SyncClient<NativeTransport> =
-            SyncClient::new("ws://localhost:6420/actors/room");
+            SyncClient::new("ws://localhost:9000/ws");
         assert!(!client.is_connected());
     }
 }

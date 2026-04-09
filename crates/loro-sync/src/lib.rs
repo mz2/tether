@@ -21,7 +21,7 @@
 //! use std::sync::Arc;
 //! use tokio::sync::RwLock;
 //!
-//! let mut client = SyncClient::new("ws://localhost:6420/actors/room");
+//! let mut client = SyncClient::new("ws://localhost:9000/ws");
 //! client.connect().await?;
 //!
 //! let doc = Arc::new(RwLock::new(LoroDoc::new()));
@@ -37,7 +37,6 @@ pub mod error;
 #[cfg(feature = "native")]
 pub mod presence;
 pub mod reconnect;
-pub mod rivetkit;
 pub mod transport;
 
 #[cfg(feature = "native")]
