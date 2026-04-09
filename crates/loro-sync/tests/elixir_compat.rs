@@ -17,13 +17,94 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use loro::LoroDoc;
-use loro_sync::rivetkit;
 use loro_sync::transport::native::NativeTransport;
 use loro_sync::transport::{Transport, TransportMessage};
+use loro_sync::SyncError;
 
 fn server_endpoint() -> String {
     std::env::var("ELIXIR_SYNC_SERVER_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:6420".to_string())
+}
+
+// ─── Inlined RivetKit resolution (for Elixir compat tests only) ─────────────
+
+async fn resolve_gateway_ws_url(base_url: &str, room_name: &str) -> Result<String, SyncError> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let http_url = if let Some(rest) = base_url.strip_prefix("ws://") {
+        format!("http://{}", rest.trim_end_matches('/'))
+    } else if let Some(rest) = base_url.strip_prefix("wss://") {
+        format!("https://{}", rest.trim_end_matches('/'))
+    } else {
+        base_url.trim_end_matches('/').to_string()
+    };
+
+    let without_scheme = http_url
+        .strip_prefix("http://")
+        .or_else(|| http_url.strip_prefix("https://"))
+        .unwrap_or(&http_url);
+    let host_port = without_scheme.split('/').next().unwrap_or(without_scheme);
+    let (host, port) = if let Some(colon) = host_port.rfind(':') {
+        (
+            &host_port[..colon],
+            host_port[colon + 1..].parse::<u16>().unwrap_or(80),
+        )
+    } else {
+        (host_port, if http_url.starts_with("https") { 443 } else { 80 })
+    };
+
+    let body = serde_json::json!({
+        "name": "room",
+        "key": serde_json::to_string(&[room_name]).unwrap_or_else(|_| format!("[\"{}\"]", room_name)),
+        "runner_name_selector": "",
+        "crash_policy": "sleep"
+    });
+    let body_str = body.to_string();
+
+    let request = format!(
+        "PUT /actors HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        host_port, body_str.len(), body_str
+    );
+
+    let mut stream = TcpStream::connect((host, port))
+        .await
+        .map_err(|e| SyncError::ConnectionFailed(format!("TCP connect failed: {}", e)))?;
+    stream.write_all(request.as_bytes()).await
+        .map_err(|e| SyncError::ConnectionFailed(format!("HTTP write failed: {}", e)))?;
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await
+        .map_err(|e| SyncError::ConnectionFailed(format!("HTTP read failed: {}", e)))?;
+
+    let response_str = String::from_utf8_lossy(&response);
+    let body_text = response_str.find("\r\n\r\n")
+        .map(|i| &response_str[i + 4..])
+        .unwrap_or(&response_str);
+
+    if let Some(first_line) = response_str.lines().next() {
+        if !first_line.contains("200") {
+            return Err(SyncError::ConnectionFailed(format!("Actor resolve failed: {} — body: {}", first_line, body_text)));
+        }
+    }
+
+    let parsed: serde_json::Value = serde_json::from_str(body_text)
+        .map_err(|e| SyncError::ConnectionFailed(format!("Invalid JSON response: {}", e)))?;
+    let actor_id = parsed["actor"]["actor_id"].as_str()
+        .ok_or_else(|| SyncError::ConnectionFailed(format!("Missing actor.actor_id in response: {}", body_text)))?;
+
+    let ws_url = if let Some(rest) = base_url.strip_prefix("https://") {
+        format!("wss://{rest}/gateway/{actor_id}/websocket/")
+    } else if let Some(rest) = base_url.strip_prefix("http://") {
+        format!("ws://{rest}/gateway/{actor_id}/websocket/")
+    } else if let Some(rest) = base_url.strip_prefix("wss://") {
+        format!("wss://{rest}/gateway/{actor_id}/websocket/")
+    } else if let Some(rest) = base_url.strip_prefix("ws://") {
+        format!("ws://{rest}/gateway/{actor_id}/websocket/")
+    } else {
+        return Err(SyncError::ConnectionFailed(format!("Unsupported URL scheme: {base_url}")));
+    };
+
+    Ok(ws_url)
 }
 
 fn unique_room(prefix: &str) -> String {
@@ -44,7 +125,7 @@ async fn connect_to_room(
     NativeTransport,
     impl futures_util::Stream<Item = Result<TransportMessage, loro_sync::SyncError>> + Unpin,
 ) {
-    let gateway_url = rivetkit::resolve_gateway_ws_url(&server_endpoint(), room)
+    let gateway_url = resolve_gateway_ws_url(&server_endpoint(), room)
         .await
         .expect("Failed to resolve gateway URL");
     NativeTransport::connect(&gateway_url)
@@ -150,7 +231,7 @@ async fn send_ephemeral(transport: &mut NativeTransport, json: &serde_json::Valu
 
 #[tokio::test]
 async fn test_resolve_actor_returns_gateway_url() {
-    let url = rivetkit::resolve_gateway_ws_url(&server_endpoint(), "elx-resolve-test")
+    let url = resolve_gateway_ws_url(&server_endpoint(), "elx-resolve-test")
         .await
         .expect("Failed to resolve gateway URL");
 
@@ -161,10 +242,10 @@ async fn test_resolve_actor_returns_gateway_url() {
 
 #[tokio::test]
 async fn test_resolve_same_room_is_idempotent() {
-    let url1 = rivetkit::resolve_gateway_ws_url(&server_endpoint(), "elx-idempotent")
+    let url1 = resolve_gateway_ws_url(&server_endpoint(), "elx-idempotent")
         .await
         .unwrap();
-    let url2 = rivetkit::resolve_gateway_ws_url(&server_endpoint(), "elx-idempotent")
+    let url2 = resolve_gateway_ws_url(&server_endpoint(), "elx-idempotent")
         .await
         .unwrap();
     assert_eq!(url1, url2);
@@ -172,10 +253,10 @@ async fn test_resolve_same_room_is_idempotent() {
 
 #[tokio::test]
 async fn test_different_rooms_get_different_actors() {
-    let url_a = rivetkit::resolve_gateway_ws_url(&server_endpoint(), "elx-room-a")
+    let url_a = resolve_gateway_ws_url(&server_endpoint(), "elx-room-a")
         .await
         .unwrap();
-    let url_b = rivetkit::resolve_gateway_ws_url(&server_endpoint(), "elx-room-b")
+    let url_b = resolve_gateway_ws_url(&server_endpoint(), "elx-room-b")
         .await
         .unwrap();
     assert_ne!(url_a, url_b);
