@@ -56,9 +56,32 @@ fn build_gateway_url(base_url: &str, actor_id: &str) -> String {
 ///
 /// Sends PUT /actors to the server and returns the full WebSocket URL
 /// for the room's gateway endpoint.
+///
+/// If the URL already contains a `/gateway/` path (i.e. is already resolved),
+/// it is returned as-is. If the URL contains `/actors/room` or similar path
+/// suffixes, they are stripped to derive the base URL before resolution.
 pub async fn resolve_gateway_url(base_url: &str, room_id: &str) -> Result<String, SyncError> {
-    let actor_id = resolve_actor_id(base_url, room_id).await?;
-    Ok(build_gateway_url(base_url, &actor_id))
+    // Already a resolved gateway URL — return as-is
+    if base_url.contains("/gateway/") {
+        return Ok(base_url.to_string());
+    }
+
+    // Strip known path suffixes to get the base server URL
+    let base = strip_path_suffix(base_url);
+    let actor_id = resolve_actor_id(&base, room_id).await?;
+    Ok(build_gateway_url(&base, &actor_id))
+}
+
+/// Strip known path suffixes (/actors/room, /ws, etc.) from a server URL
+/// to derive the base URL for actor resolution.
+fn strip_path_suffix(url: &str) -> String {
+    // Find the scheme + host portion
+    let scheme_end = url.find("://").map(|i| i + 3).unwrap_or(0);
+    let host_end = url[scheme_end..].find('/').map(|i| i + scheme_end);
+    match host_end {
+        Some(i) => url[..i].to_string(),
+        None => url.to_string(),
+    }
 }
 
 /// Platform-specific actor resolution implementation.
@@ -214,6 +237,26 @@ mod tests {
         assert_eq!(
             build_gateway_url("https://example.com/", "abc-123"),
             "wss://example.com/gateway/abc-123/websocket/"
+        );
+    }
+
+    #[test]
+    fn test_strip_path_suffix() {
+        assert_eq!(
+            strip_path_suffix("wss://example.com/actors/room"),
+            "wss://example.com"
+        );
+        assert_eq!(
+            strip_path_suffix("wss://example.com/ws"),
+            "wss://example.com"
+        );
+        assert_eq!(
+            strip_path_suffix("wss://example.com"),
+            "wss://example.com"
+        );
+        assert_eq!(
+            strip_path_suffix("http://localhost:6420/actors/room"),
+            "http://localhost:6420"
         );
     }
 
