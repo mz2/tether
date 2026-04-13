@@ -7,7 +7,7 @@
 //!
 //! Run with:
 //!   ELIXIR_SYNC_SERVER_URL=http://127.0.0.1:6420 \
-//!     cargo test -p loro-sync --features native --test elixir_compat -- --test-threads=1
+//!     cargo test -p elixir-compat-tests --test elixir_compat -- --test-threads=1
 //!
 //! The server must be started externally before running these tests.
 //! In CI, the workflow starts the server as a background service.
@@ -230,7 +230,6 @@ async fn send_ephemeral(transport: &mut NativeTransport, json: &serde_json::Valu
 // ─── Actor resolution ───────────────────────────────────────────────────────
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_resolve_actor_returns_gateway_url() {
     let url = resolve_gateway_ws_url(&server_endpoint(), "elx-resolve-test")
         .await
@@ -242,7 +241,6 @@ async fn test_resolve_actor_returns_gateway_url() {
 }
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_resolve_same_room_is_idempotent() {
     let url1 = resolve_gateway_ws_url(&server_endpoint(), "elx-idempotent")
         .await
@@ -254,7 +252,6 @@ async fn test_resolve_same_room_is_idempotent() {
 }
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_different_rooms_get_different_actors() {
     let url_a = resolve_gateway_ws_url(&server_endpoint(), "elx-room-a")
         .await
@@ -268,7 +265,6 @@ async fn test_different_rooms_get_different_actors() {
 // ─── Connection & join ──────────────────────────────────────────────────────
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_connect_receives_joined_message() {
     let room = unique_room("elx-join");
     let (mut transport, mut receiver) = connect_to_room(&room).await;
@@ -287,7 +283,6 @@ async fn test_connect_receives_joined_message() {
 }
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_connect_receives_participants_list() {
     let room = unique_room("elx-participants");
     let (mut transport, mut receiver) = connect_to_room(&room).await;
@@ -315,7 +310,6 @@ async fn test_connect_receives_participants_list() {
 }
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_two_clients_see_each_other() {
     let room = unique_room("elx-two-clients");
 
@@ -356,7 +350,6 @@ async fn test_two_clients_see_each_other() {
 // ─── Presence ───────────────────────────────────────────────────────────────
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_presence_update_reflected() {
     let room = unique_room("elx-presence");
     let (mut t1, mut r1) = connect_to_room(&room).await;
@@ -396,7 +389,6 @@ async fn test_presence_update_reflected() {
 // ─── Loro CRDT sync ─────────────────────────────────────────────────────────
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_loro_update_forwarded() {
     let room = unique_room("elx-loro-fwd");
     let (mut t1, mut r1) = connect_to_room(&room).await;
@@ -432,7 +424,6 @@ async fn test_loro_update_forwarded() {
 }
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_loro_update_not_echoed() {
     let room = unique_room("elx-no-echo");
     let (mut t1, mut r1) = connect_to_room(&room).await;
@@ -462,7 +453,6 @@ async fn test_loro_update_not_echoed() {
 }
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_bidirectional_sync() {
     let room = unique_room("elx-bidir");
     let (mut t1, mut r1) = connect_to_room(&room).await;
@@ -508,7 +498,6 @@ async fn test_bidirectional_sync() {
 }
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_late_joiner_receives_snapshot() {
     let room = unique_room("elx-late-join");
 
@@ -541,7 +530,6 @@ async fn test_late_joiner_receives_snapshot() {
 }
 
 #[tokio::test]
-#[ignore] // requires running Elixir sync server; run via elixir-compat-tests CI job
 async fn test_ephemeral_broadcast() {
     let room = unique_room("elx-ephemeral");
 
