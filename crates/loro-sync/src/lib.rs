@@ -33,6 +33,7 @@
 //! });
 //! ```
 
+pub mod actor_resolution;
 pub mod error;
 #[cfg(feature = "native")]
 pub mod presence;
@@ -42,6 +43,7 @@ pub mod transport;
 #[cfg(feature = "native")]
 pub mod client;
 
+pub use actor_resolution::resolve_gateway_url;
 pub use error::SyncError;
 pub use reconnect::{Backoff, BackoffConfig, ReconnectionManager};
 
