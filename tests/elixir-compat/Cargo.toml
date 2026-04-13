@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 loro-sync = { path = "../../crates/loro-sync", features = ["native"] }
-loro = { workspace = true }
+loro = "1.10.8"
 tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"
-serde_json = { workspace = true }
+serde_json = "1"
