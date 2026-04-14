@@ -91,14 +91,10 @@ async fn resolve_actor_id(base_url: &str, room_id: &str) -> Result<String, SyncE
     let body = actor_request_body(room_id);
 
     #[cfg(feature = "native")]
-    {
-        resolve_actor_id_native(&url, &body).await
-    }
+    return resolve_actor_id_native(&url, &body).await;
 
     #[cfg(feature = "wasm")]
-    {
-        resolve_actor_id_wasm(&url, &body).await
-    }
+    return resolve_actor_id_wasm(&url, &body).await;
 
     #[cfg(not(any(feature = "native", feature = "wasm")))]
     {
