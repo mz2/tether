@@ -23,7 +23,7 @@ tracing = "0.1"
 # Native dependencies
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"], optional = true }
 tokio-tungstenite = { version = "0.24", optional = true }
-reqwest = { version = "0.12", features = ["json"], optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 futures-util = "0.3"
 
 # WASM dependencies
