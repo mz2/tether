@@ -7,7 +7,7 @@
 //!
 //! Run with:
 //!   ELIXIR_SYNC_SERVER_URL=http://127.0.0.1:6420 \
-//!     cargo test -p loro-sync --features native --test elixir_compat -- --test-threads=1
+//!     cargo test -p elixir-compat-tests --test elixir_compat -- --test-threads=1
 //!
 //! The server must be started externally before running these tests.
 //! In CI, the workflow starts the server as a background service.
@@ -17,14 +17,16 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use loro::LoroDoc;
-use loro_sync::rivetkit;
 use loro_sync::transport::native::NativeTransport;
 use loro_sync::transport::{Transport, TransportMessage};
+use loro_sync::SyncError;
 
 fn server_endpoint() -> String {
     std::env::var("ELIXIR_SYNC_SERVER_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:6420".to_string())
 }
+
+// ─── Actor resolution (uses shared loro_sync implementation) ─────────────
 
 fn unique_room(prefix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -44,7 +46,7 @@ async fn connect_to_room(
     NativeTransport,
     impl futures_util::Stream<Item = Result<TransportMessage, loro_sync::SyncError>> + Unpin,
 ) {
-    let gateway_url = rivetkit::resolve_gateway_ws_url(&server_endpoint(), room)
+    let gateway_url = loro_sync::resolve_gateway_url(&server_endpoint(), room)
         .await
         .expect("Failed to resolve gateway URL");
     NativeTransport::connect(&gateway_url)
@@ -150,7 +152,7 @@ async fn send_ephemeral(transport: &mut NativeTransport, json: &serde_json::Valu
 
 #[tokio::test]
 async fn test_resolve_actor_returns_gateway_url() {
-    let url = rivetkit::resolve_gateway_ws_url(&server_endpoint(), "elx-resolve-test")
+    let url = loro_sync::resolve_gateway_url(&server_endpoint(), "elx-resolve-test")
         .await
         .expect("Failed to resolve gateway URL");
 
@@ -161,10 +163,10 @@ async fn test_resolve_actor_returns_gateway_url() {
 
 #[tokio::test]
 async fn test_resolve_same_room_is_idempotent() {
-    let url1 = rivetkit::resolve_gateway_ws_url(&server_endpoint(), "elx-idempotent")
+    let url1 = loro_sync::resolve_gateway_url(&server_endpoint(), "elx-idempotent")
         .await
         .unwrap();
-    let url2 = rivetkit::resolve_gateway_ws_url(&server_endpoint(), "elx-idempotent")
+    let url2 = loro_sync::resolve_gateway_url(&server_endpoint(), "elx-idempotent")
         .await
         .unwrap();
     assert_eq!(url1, url2);
@@ -172,10 +174,10 @@ async fn test_resolve_same_room_is_idempotent() {
 
 #[tokio::test]
 async fn test_different_rooms_get_different_actors() {
-    let url_a = rivetkit::resolve_gateway_ws_url(&server_endpoint(), "elx-room-a")
+    let url_a = loro_sync::resolve_gateway_url(&server_endpoint(), "elx-room-a")
         .await
         .unwrap();
-    let url_b = rivetkit::resolve_gateway_ws_url(&server_endpoint(), "elx-room-b")
+    let url_b = loro_sync::resolve_gateway_url(&server_endpoint(), "elx-room-b")
         .await
         .unwrap();
     assert_ne!(url_a, url_b);

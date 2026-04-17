@@ -1,5 +1,10 @@
 # Multi-stage build for Elixir Loro sync server with Rustler NIF
 #
+# Build context must be the repository root so that both
+# elixir-sync-server/ and loro_elixir/ are available.
+#
+#   docker build -f elixir-sync-server/Dockerfile -t orbiter-sync .
+#
 # Stage 1: Build the Rust NIF and Elixir release
 # Stage 2: Slim runtime image
 
@@ -24,23 +29,23 @@ RUN mix local.hex --force && mix local.rebar --force
 
 ENV MIX_ENV=prod
 
-# Copy dependency files first for caching
-COPY mix.exs mix.lock* ./
-RUN mix deps.get --only prod
-RUN mix deps.compile
+# Copy loro_elixir (NIF dependency) first for caching
+COPY loro_elixir/ loro_elixir/
+RUN cd loro_elixir && mix deps.get --only prod && mix deps.compile
 
-# Copy Rust NIF source
-COPY native/ native/
+# Copy sync server dependency files for caching
+COPY elixir-sync-server/mix.exs elixir-sync-server/mix.lock* elixir-sync-server/
+RUN cd elixir-sync-server && mix deps.get --only prod && mix deps.compile
 
-# Copy Elixir source
-COPY config/ config/
-COPY lib/ lib/
+# Copy sync server source
+COPY elixir-sync-server/config/ elixir-sync-server/config/
+COPY elixir-sync-server/lib/ elixir-sync-server/lib/
 
 # Compile the project (this also builds the NIF via Rustler)
-RUN mix compile
+RUN cd elixir-sync-server && mix compile
 
 # Build the release
-RUN mix release
+RUN cd elixir-sync-server && mix release
 
 # --- Runtime stage ---
 FROM debian:bookworm-slim
@@ -67,7 +72,7 @@ RUN groupadd -g 1001 appuser && \
     useradd -u 1001 -g appuser -s /bin/sh appuser
 
 # Copy the release from builder
-COPY --from=builder /app/_build/prod/rel/orbiter_sync ./
+COPY --from=builder /app/elixir-sync-server/_build/prod/rel/orbiter_sync ./
 
 # Create data directory
 RUN mkdir -p /app/data && chown -R appuser:appuser /app

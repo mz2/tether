@@ -21,7 +21,7 @@
 //! use std::sync::Arc;
 //! use tokio::sync::RwLock;
 //!
-//! let mut client = SyncClient::new("ws://localhost:6420/actors/room");
+//! let mut client = SyncClient::new("ws://localhost:9000/ws");
 //! client.connect().await?;
 //!
 //! let doc = Arc::new(RwLock::new(LoroDoc::new()));
@@ -33,16 +33,17 @@
 //! });
 //! ```
 
+pub mod actor_resolution;
 pub mod error;
 #[cfg(feature = "native")]
 pub mod presence;
 pub mod reconnect;
-pub mod rivetkit;
 pub mod transport;
 
 #[cfg(feature = "native")]
 pub mod client;
 
+pub use actor_resolution::resolve_gateway_url;
 pub use error::SyncError;
 pub use reconnect::{Backoff, BackoffConfig, ReconnectionManager};
 
