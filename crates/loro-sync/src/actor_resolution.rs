@@ -145,9 +145,9 @@ async fn resolve_actor_id_wasm(url: &str, body: &str) -> Result<String, SyncErro
     use web_sys::{Request, RequestInit, RequestMode, Response};
 
     let mut opts = RequestInit::new();
-    opts.method("PUT");
-    opts.mode(RequestMode::Cors);
-    opts.body(Some(&wasm_bindgen::JsValue::from_str(body)));
+    opts.set_method("PUT");
+    opts.set_mode(RequestMode::Cors);
+    opts.set_body(&wasm_bindgen::JsValue::from_str(body));
 
     let request = Request::new_with_str_and_init(url, &opts)
         .map_err(|e| SyncError::ConnectionFailed(format!("Failed to create request: {e:?}")))?;
