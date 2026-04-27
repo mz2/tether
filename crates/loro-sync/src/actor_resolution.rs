@@ -144,7 +144,7 @@ async fn resolve_actor_id_wasm(url: &str, body: &str) -> Result<String, SyncErro
     use wasm_bindgen::JsCast;
     use web_sys::{Request, RequestInit, RequestMode, Response};
 
-    let mut opts = RequestInit::new();
+    let opts = RequestInit::new();
     opts.set_method("PUT");
     opts.set_mode(RequestMode::Cors);
     opts.set_body(&wasm_bindgen::JsValue::from_str(body));
