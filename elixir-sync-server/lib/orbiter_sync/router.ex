@@ -13,6 +13,7 @@ defmodule OrbiterSync.Router do
     origins: [
       "https://orbiter.audio",
       "https://beta.orbiter.audio",
+      ~r/^https:\/\/.*\.orbiter\.pages\.dev$/,
       ~r/^https:\/\/.*\.tonefield\.pages\.dev$/,
       ~r/^https?:\/\/localhost(:\d+)?$/,
       ~r/^https?:\/\/127\.0\.0\.1(:\d+)?$/
