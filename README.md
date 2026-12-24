@@ -1,16 +1,23 @@
 # tether
 
-Live shared state for a team and the coding agents working for it.
+Real-time sync for [Loro](https://loro.dev) CRDT documents.
 
-tether keeps one [Loro](https://loro.dev) CRDT document per room in step
-across everyone connected: a small relay server holds each room, and clients
-send it their changes and receive everyone else's. Edits merge without
-conflicts, so people and agents on different machines can write to the same
-room at once.
+tether keeps one Loro document per room in step across everyone connected:
+a small relay server holds each room, and clients send it their changes and
+receive everyone else's. Edits merge without conflicts, so any number of
+clients can write to the same room at once, and a client that joins late (or
+comes back) gets the room as it is now.
 
-The first use is coordinating coding agents (Claude Code, Codex and others,
-run through Herdr's herdr-core): each agent publishes what it is working on,
-claims a work item before starting it, and checks what other agents are doing.
+It is application-agnostic: the relay never looks inside the document. Uses
+so far:
+
+- **Collaborative apps.** [Orbiter](https://orbiter.audio), a music app,
+  shares a session's instruments and settings between players in real time,
+  from native apps and the browser (the Rust client builds for both).
+- **Scripts and coding agents.** The `tether` command reads and writes a
+  room as JSON, for programs that cannot hold a connection open; a skill
+  in `skills/` uses it to let coding agents on different machines say what
+  they are working on and avoid taking the same task.
 
 ## Quick start
 
@@ -27,10 +34,10 @@ Read and write a room with the `tether` command:
 ```sh
 cargo install --path client --features cli
 
-tether put team claims.AIML-171 '{"by": "mz2", "since": "2026-12-24"}'
-tether get team claims            # {"AIML-171": {"by": "mz2", ...}}
-tether watch team claims          # one JSON line per change
-tether delete team claims.AIML-171
+tether put demo session.settings '{"tempo": 92, "scale": "dorian"}'
+tether get demo session           # {"settings": {"tempo": 92, "scale": "dorian"}}
+tether watch demo session         # one JSON line per change
+tether delete demo session.settings
 ```
 
 `--relay URL` or `TETHER_RELAY_URL` points it at another relay.
@@ -88,7 +95,7 @@ second per client (60), all configurable.
 the protocol, natively (tokio) or in the browser (WASM). The `tether` command
 is built on it for scripts and agents, which can run a command but cannot
 hold a connection open: a room's top-level keys are Loro root maps, a path is
-dot-separated keys (`claims.AIML-171`), and JSON objects are stored as Loro's
+dot-separated keys (`session.settings`), and JSON objects are stored as Loro's
 mergeable maps, so writers changing different fields, or creating the same
 path at the same moment, all keep their changes.
 
@@ -129,7 +136,7 @@ Postgres, and a Fly.io example. See [`relay/README.md`](relay/README.md).
 > guesses) a room's name can read and write that room. Run it on a private
 > network (e.g. Tailscale) or behind an authenticating proxy.
 
-## Coding agents
+## Using it with coding agents
 
 [`skills/tether/SKILL.md`](skills/tether/SKILL.md) is a skill for coding
 agents. It sets out where an agent publishes what it is doing

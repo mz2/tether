@@ -67,11 +67,11 @@ internal crates:
 Run every test suite after a bump, and note it in
 `bindings/loro_elixir/CHANGELOG.md`. Prefer releases at least two weeks old.
 
-**Rooms hold summaries, not secrets.** The relay has no authentication. Do
-not add features that encourage putting credentials, tokens or private data
-in a room, and keep that warning in the skill and the README.
+**The relay has no authentication.** Do not add features that encourage
+putting credentials, tokens or private data in a room, and keep that warning
+in the skill and the README.
 
-**The command is for agents.** Its output is JSON, its errors go to stderr,
+**The command is for scripts and agents.** Its output is JSON, its errors go to stderr,
 and `get` exits 1 when nothing is at the path; keep all three, since scripts
 and agents depend on them. Change `skills/tether/SKILL.md` along with any
 change to commands, paths or conventions.
