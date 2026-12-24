@@ -172,6 +172,9 @@ agent's skills folder (for Claude Code, `~/.claude/skills/tether/`), and set
 Agents only ever put summaries in a room: never secrets, tokens or terminal
 output.
 
+Where this work stands and what is next:
+[docs/handover-agent-integration.md](docs/handover-agent-integration.md).
+
 ## Development
 
 ```sh
