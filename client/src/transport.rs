@@ -91,9 +91,7 @@ pub mod native {
         fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
             match Pin::new(&mut self.inner).poll_next(cx) {
                 Poll::Ready(Some(Ok(msg))) => match msg {
-                    Message::Binary(data) => {
-                        Poll::Ready(Some(Ok(TransportMessage::Binary(data))))
-                    }
+                    Message::Binary(data) => Poll::Ready(Some(Ok(TransportMessage::Binary(data)))),
                     Message::Text(text) => Poll::Ready(Some(Ok(TransportMessage::Text(text)))),
                     Message::Ping(_) | Message::Pong(_) => {
                         // Ignore ping/pong, poll again
@@ -143,14 +141,11 @@ pub mod native {
                 return Err(SyncError::NotConnected);
             }
 
-            self.sink
-                .send(Message::Binary(data))
-                .await
-                .map_err(|e| {
-                    error!(error = %e, "Failed to send binary message");
-                    self.connected = false;
-                    SyncError::WebSocketError(e.to_string())
-                })
+            self.sink.send(Message::Binary(data)).await.map_err(|e| {
+                error!(error = %e, "Failed to send binary message");
+                self.connected = false;
+                SyncError::WebSocketError(e.to_string())
+            })
         }
 
         async fn send_text(&mut self, text: String) -> Result<(), SyncError> {
@@ -256,9 +251,8 @@ pub mod wasm {
     impl WasmTransport {
         /// Connect to a WebSocket server.
         pub async fn connect(url: &str) -> Result<(Self, WasmReceiver), SyncError> {
-            let ws = WebSocket::new(url).map_err(|e| {
-                SyncError::ConnectionFailed(format!("{:?}", e))
-            })?;
+            let ws =
+                WebSocket::new(url).map_err(|e| SyncError::ConnectionFailed(format!("{:?}", e)))?;
 
             ws.set_binary_type(BinaryType::Arraybuffer);
 
@@ -290,11 +284,10 @@ pub mod wasm {
                 // the connection is established.
                 let reject_for_err = reject_rc.clone();
                 let on_early_error = Closure::once(Box::new(move |event: ErrorEvent| {
-                    let _ = reject_for_err.call1(
-                        &JsValue::NULL,
-                        &JsValue::from_str(&event.message()),
-                    );
-                }) as Box<dyn FnOnce(ErrorEvent)>);
+                    let _ =
+                        reject_for_err.call1(&JsValue::NULL, &JsValue::from_str(&event.message()));
+                })
+                    as Box<dyn FnOnce(ErrorEvent)>);
                 ws.set_onerror(Some(on_early_error.as_ref().unchecked_ref()));
                 on_early_error.forget();
             });
@@ -372,9 +365,9 @@ pub mod wasm {
             }
 
             let array = Uint8Array::from(data.as_slice());
-            self.ws.send_with_array_buffer(&array.buffer()).map_err(|e| {
-                SyncError::WebSocketError(format!("{:?}", e))
-            })
+            self.ws
+                .send_with_array_buffer(&array.buffer())
+                .map_err(|e| SyncError::WebSocketError(format!("{:?}", e)))
         }
 
         /// Send a text message.
@@ -383,17 +376,17 @@ pub mod wasm {
                 return Err(SyncError::NotConnected);
             }
 
-            self.ws.send_with_str(&text).map_err(|e| {
-                SyncError::WebSocketError(format!("{:?}", e))
-            })
+            self.ws
+                .send_with_str(&text)
+                .map_err(|e| SyncError::WebSocketError(format!("{:?}", e)))
         }
 
         /// Close the connection.
         pub fn close(&mut self) -> Result<(), SyncError> {
             *self.connected.borrow_mut() = false;
-            self.ws.close().map_err(|e| {
-                SyncError::WebSocketError(format!("{:?}", e))
-            })
+            self.ws
+                .close()
+                .map_err(|e| SyncError::WebSocketError(format!("{:?}", e)))
         }
 
         /// Check if connected.

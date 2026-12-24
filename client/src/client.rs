@@ -160,7 +160,11 @@ impl<T: Transport + 'static> SyncClient<T> {
             .as_ref()
             .ok_or(SyncError::NotConnected)?
             .clone();
-        let event_tx = self.event_tx.as_ref().ok_or(SyncError::NotConnected)?.clone();
+        let event_tx = self
+            .event_tx
+            .as_ref()
+            .ok_or(SyncError::NotConnected)?
+            .clone();
 
         // Plain server — send room join message
         let join_msg = serde_json::json!({ "room": room_id });
@@ -364,8 +368,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_client_creation() {
-        let client: SyncClient<NativeTransport> =
-            SyncClient::new("ws://localhost:9000/ws");
+        let client: SyncClient<NativeTransport> = SyncClient::new("ws://localhost:9000/ws");
         assert!(!client.is_connected());
     }
 }

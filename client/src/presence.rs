@@ -52,7 +52,10 @@ impl PresenceManager {
             is_self: false,
         };
 
-        self.participants.write().await.insert(client_id, participant);
+        self.participants
+            .write()
+            .await
+            .insert(client_id, participant);
         self.broadcast_change().await;
     }
 
@@ -126,7 +129,9 @@ impl PresenceManager {
     /// Broadcast a participants changed event.
     async fn broadcast_change(&self) {
         let participants = self.get_all().await;
-        let _ = self.event_tx.send(RoomEvent::ParticipantsChanged(participants));
+        let _ = self
+            .event_tx
+            .send(RoomEvent::ParticipantsChanged(participants));
     }
 }
 

@@ -65,3 +65,7 @@ jobs:
         env:
           TETHER_RELAY_URL: http://127.0.0.1:6420
         run: cargo test -p tether-compat-tests -- --ignored --test-threads=1
+      - name: The tether command against the relay
+        env:
+          TETHER_RELAY_URL: http://127.0.0.1:6420
+        run: cargo test -p tether-client --features cli --test cli -- --ignored --test-threads=1

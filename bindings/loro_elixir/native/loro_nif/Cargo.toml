@@ -11,3 +11,7 @@ crate-type = ["cdylib"]
 rustler = "0.35"
 loro = "=1.20.0"
 serde_json = "1"
+
+[workspace]
+# Its own workspace, so it builds wherever tether is checked out (even
+# inside another Cargo workspace).

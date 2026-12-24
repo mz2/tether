@@ -132,10 +132,7 @@ async fn resolve_actor_id_native(url: &str, body: &str) -> Result<String, SyncEr
         .as_str()
         .map(|s| s.to_string())
         .ok_or_else(|| {
-            SyncError::ConnectionFailed(format!(
-                "Missing actor.actor_id in response: {}",
-                json
-            ))
+            SyncError::ConnectionFailed(format!("Missing actor.actor_id in response: {}", json))
         })
 }
 
@@ -213,10 +210,7 @@ mod tests {
     fn test_to_http_url() {
         assert_eq!(to_http_url("ws://localhost:6420"), "http://localhost:6420");
         assert_eq!(to_http_url("wss://example.com"), "https://example.com");
-        assert_eq!(
-            to_http_url("https://example.com/"),
-            "https://example.com"
-        );
+        assert_eq!(to_http_url("https://example.com/"), "https://example.com");
         assert_eq!(to_http_url("http://example.com"), "http://example.com");
     }
 
@@ -246,10 +240,7 @@ mod tests {
             strip_path_suffix("wss://example.com/ws"),
             "wss://example.com"
         );
-        assert_eq!(
-            strip_path_suffix("wss://example.com"),
-            "wss://example.com"
-        );
+        assert_eq!(strip_path_suffix("wss://example.com"), "wss://example.com");
         assert_eq!(
             strip_path_suffix("http://localhost:6420/actors/room"),
             "http://localhost:6420"

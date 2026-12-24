@@ -1,85 +1,160 @@
 # tether
 
-Real-time sync for [Loro](https://loro.dev) CRDT documents: a small relay
-server and clients that keep a shared document in step across machines,
-people and the agents working for them.
+Live shared state for a team and the coding agents working for it.
 
-| Part | Path | What it is |
-|---|---|---|
-| **tether-relay** | [`relay/`](relay/) | The server (Elixir): one process per room, WebSockets, optional Postgres persistence |
-| **tether-client** | [`client/`](client/) | The Rust client, native (tokio) and WASM, and the `tether` command |
-| **loro** (Hex) | [`bindings/loro_elixir/`](bindings/loro_elixir/) | Elixir bindings for Loro via a Rustler NIF, used by the relay |
-| compat tests | [`tests/compat/`](tests/compat/) | The Rust client against a running relay |
-| agent skill | [`skills/tether/`](skills/tether/) | Teaches coding agents to share state through a room |
+tether keeps one [Loro](https://loro.dev) CRDT document per room in step
+across everyone connected: a small relay server holds each room, and clients
+send it their changes and receive everyone else's. Edits merge without
+conflicts, so people and agents on different machines can write to the same
+room at once.
 
-## How it works
-
-A client asks the relay for a room (`PUT /actors`), then opens a WebSocket to
-it (`GET /gateway/{actor_id}/websocket/`). On the socket:
-
-- `%LOR<binary>`: a Loro update. The relay merges it into the room's
-  document and forwards it to the room's other clients; a new client gets the
-  current snapshot first.
-- `%EPH<json>`: an ephemeral message (presence, cursors, custom broadcasts),
-  forwarded but never stored.
-
-Rooms live in memory, are compacted to snapshots periodically, and are saved
-to Postgres when `DATABASE_URL` is set. Connections, message size and rate
-are limited per room. (The protocol keeps compatibility with RivetKit's actor
-resolution flow, where it started.) The relay and the clients use Loro 1.20,
-pinned exactly so that both ends encode the same way.
+The first use is coordinating coding agents (Claude Code, Codex and others,
+run through Herdr's herdr-core): each agent publishes what it is working on,
+claims a work item before starting it, and checks what other agents are doing.
 
 ## Quick start
+
+Start a relay (needs Elixir and a Rust toolchain):
 
 ```sh
 cd relay
 mix deps.get
-mix run --no-halt          # ws://localhost:6420, in memory
+mix run --no-halt                 # http://localhost:6420, rooms in memory
 ```
 
-See [`relay/README.md`](relay/README.md) for configuration and deployment,
-and [`client/`](client/) for the Rust API.
-
-## The `tether` command
-
-For scripts and coding agents, which can run a command but not hold a
-connection open:
+Read and write a room with the `tether` command:
 
 ```sh
 cargo install --path client --features cli
 
-export TETHER_RELAY_URL=http://127.0.0.1:6420
 tether put team claims.AIML-171 '{"by": "mz2", "since": "2026-12-24"}'
-tether get team claims
+tether get team claims            # {"AIML-171": {"by": "mz2", ...}}
+tether watch team claims          # one JSON line per change
 tether delete team claims.AIML-171
-tether watch team claims          # JSON lines, one per change
 ```
 
-A room's top-level keys are Loro root maps and paths are dot-separated.
-JSON objects are stored as Loro's mergeable maps, so writers changing
-different fields, or creating the same path at once, all keep their changes.
+`--relay URL` or `TETHER_RELAY_URL` points it at another relay.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph clients
+    A[tether command]
+    B[Rust app<br/>tether-client]
+    C[Browser<br/>tether-client, WASM]
+  end
+  subgraph relay[tether-relay]
+    R[Router<br/>Plug + Bandit] --> W[WebSocket handler]
+    W --> RM[Room process<br/>one per room]
+    RM --> N[Loro document<br/>Rustler NIF]
+  end
+  RM -. snapshots .-> P[(Postgres<br/>optional)]
+  A & B & C -- "PUT /actors<br/>then WebSocket" --> R
+```
+
+**The relay** (`relay/`, Elixir) is a router and one process per room. A
+client first asks for a room by name (`PUT /actors`); the relay derives a
+stable id from the name, starts the room's process if it is not running, and
+returns the id. The client then opens a WebSocket to
+`/gateway/{id}/websocket/`. The room process holds the room's Loro document
+(in Rust, through the Elixir bindings), the connected clients and their
+presence. Rooms are supervised independently: one failing does not affect
+the others.
+
+**The protocol** is two kinds of WebSocket message, told apart by a
+four-byte prefix:
+
+| Prefix | Payload | The relay |
+|---|---|---|
+| `%LOR` | a Loro update (binary) | merges it into the room's document, forwards it to the room's other clients, and schedules a save |
+| `%EPH` | JSON | forwards it, never stores it: presence, cursors, custom broadcasts. `{"type": "presence", "data": ...}` also updates the sender's entry in the participants list |
+
+On joining, a client receives `{"type": "joined", "actor_id": ...}`, then the
+room's current state as one `%LOR` snapshot (if the room has any), then
+`{"type": "participantsChanged", ...}`, which is sent to everyone whenever
+someone joins, leaves or changes presence. Updates are not echoed to their
+sender.
+
+**State** lives in memory. With `DATABASE_URL` set, each room's snapshot is
+saved to Postgres shortly after changes (debounced) and loaded when the room
+starts again. Rooms compact their document to a snapshot every few minutes
+and stop after an hour without activity.
+
+**Limits** per room: connections (8), message size (256 KiB) and messages per
+second per client (60), all configurable.
+
+**The clients.** `tether-client` (`client/`, Rust) resolves rooms and speaks
+the protocol, natively (tokio) or in the browser (WASM). The `tether` command
+is built on it for scripts and agents, which can run a command but cannot
+hold a connection open: a room's top-level keys are Loro root maps, a path is
+dot-separated keys (`claims.AIML-171`), and JSON objects are stored as Loro's
+mergeable maps, so writers changing different fields, or creating the same
+path at the same moment, all keep their changes.
+
+The protocol's shape (`/actors`, `/gateway`) comes from RivetKit's actor
+resolution, which the relay replaced; it is kept so existing clients work.
+
+## Repository
+
+| Path | What |
+|---|---|
+| `relay/` | tether-relay, the server (Elixir: Plug, Bandit, Postgrex) |
+| `client/` | tether-client, the Rust client, and the `tether` command (`--features cli`) |
+| `bindings/loro_elixir/` | `loro`, Elixir bindings for Loro (Rustler NIF), used by the relay |
+| `tests/compat/` | the Rust client against a running relay: the wire protocol end to end |
+| `skills/tether/` | a skill that teaches coding agents to share state through a room |
+
+## Configuration
+
+The relay reads its settings from the environment:
+
+| Variable | Default | |
+|---|---|---|
+| `PORT` | `6420` | |
+| `DATABASE_URL` | none | Postgres for persistence; in memory without it |
+| `CORS_ORIGINS` | none | browser origins allowed besides localhost, comma-separated; `https://*.example.com` matches subdomains |
+| `ROOM_MAX_CONNECTIONS` | `8` | |
+| `ROOM_MAX_MESSAGE_SIZE` | `262144` | bytes |
+| `ROOM_RATE_LIMIT_WINDOW_MS` / `ROOM_RATE_LIMIT_MAX_MESSAGES` | `1000` / `60` | per client |
+| `ROOM_TTL_MS` | `3600000` | a room stops this long after its last activity |
+| `ROOM_COMPACTION_INTERVAL_MS` | `300000` | |
+| `SAVE_DEBOUNCE_MS` | `2000` | |
+
+There is a Dockerfile (build from the repository root:
+`docker build -f relay/Dockerfile .`), a Docker Compose file with an optional
+Postgres, and a Fly.io example. See [`relay/README.md`](relay/README.md).
+
+> **The relay has no authentication.** Anyone who can reach it and knows (or
+> guesses) a room's name can read and write that room. Run it on a private
+> network (e.g. Tailscale) or behind an authenticating proxy.
 
 ## Coding agents
 
 [`skills/tether/SKILL.md`](skills/tether/SKILL.md) is a skill for coding
-agents (Claude Code and others that read skills): it sets out where an agent
-publishes what it is doing (`agents.<host>.<terminal>`), how it claims a work
-item before starting (`claims.<item>`), and how to answer "what is everyone
-working on?". Copy it into the agent's skills folder, e.g.
-`~/.claude/skills/tether/`, and set `TETHER_RELAY_URL` and `TETHER_ROOM`.
+agents. It sets out where an agent publishes what it is doing
+(`agents.<host>.<terminal>`), how it claims a work item before starting
+(`claims.<item>`), where it leaves notes, and how to answer "what is
+everyone working on?". Install the `tether` command, copy the skill into the
+agent's skills folder (for Claude Code, `~/.claude/skills/tether/`), and set
+`TETHER_RELAY_URL` and `TETHER_ROOM`.
 
-The first target is agents run through Herdr (herdr-core),
-where each terminal has an id (`HC_TERMINAL_ID`) and agents on several
-machines work for one person; the same room then spans the team.
+Agents only ever put summaries in a room: never secrets, tokens or terminal
+output.
 
 ## Development
 
 ```sh
-cargo test                                    # client
-(cd relay && mix test)                        # relay
-(cd bindings/loro_elixir && mix test)         # bindings
-cargo test -p tether-compat-tests -- --ignored  # client against a relay on :6420
+cargo test                                         # client
+(cd relay && mix test)                             # relay
+(cd bindings/loro_elixir && mix test)              # bindings
+
+# end to end, with a relay running on :6420:
+cargo test -p tether-compat-tests -- --ignored --test-threads=1
+cargo test -p tether-client --features cli --test cli -- --ignored
 ```
+
+Contributing, by people or agents: see [AGENTS.md](AGENTS.md).
 
 ## License
 

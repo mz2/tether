@@ -53,8 +53,7 @@ impl Backoff {
         let delay = self.current_delay;
 
         // Calculate next delay
-        let next_millis =
-            (self.current_delay.as_millis() as f64 * self.config.multiplier) as u64;
+        let next_millis = (self.current_delay.as_millis() as f64 * self.config.multiplier) as u64;
         self.current_delay = Duration::from_millis(next_millis).min(self.config.max_delay);
         self.attempt += 1;
 
