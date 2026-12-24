@@ -9,5 +9,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 rustler = "0.35"
-loro = "1.4"
+loro = "=1.20.0"
 serde_json = "1"

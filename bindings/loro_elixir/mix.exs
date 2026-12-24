@@ -2,7 +2,7 @@ defmodule Loro.MixProject do
   use Mix.Project
 
   @version "0.1.0"
-  @source_url "https://github.com/mz2/loro_elixir"
+  @source_url "https://github.com/mz2/tether/tree/main/bindings/loro_elixir"
 
   def project do
     [

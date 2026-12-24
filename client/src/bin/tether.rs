@@ -1,0 +1,248 @@
+//! `tether`: read and write a tether-relay room from the command line.
+//!
+//! A room holds one Loro document. Its top-level keys are Loro root maps, and
+//! a path is dot-separated: `agents.theia.t8` is key `t8` in map `theia` in
+//! the root map `agents`. JSON objects are stored as nested maps, so two
+//! writers changing different fields of one object both keep their change;
+//! anything else (strings, numbers, arrays) is one value. Nested maps are
+//! Loro's mergeable maps, identified by their place: two writers creating
+//! `claims.AIML-171` at once get one map, not one each.
+//!
+//! ```sh
+//! tether get team                      # the whole document, as JSON
+//! tether get team agents.theia         # one part of it
+//! tether put team claims.AIML-171 '{"by": "mz2", "at": "2026-12-24"}'
+//! tether delete team claims.AIML-171
+//! tether watch team agents             # JSON lines, one per change
+//! ```
+//!
+//! The relay is `--relay` or `TETHER_RELAY_URL` (default http://127.0.0.1:6420).
+
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Parser, Subcommand};
+use futures_util::StreamExt;
+use loro::{ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
+use tether_client::transport::native::NativeTransport;
+use tether_client::transport::{Transport, TransportMessage};
+
+#[derive(Parser)]
+#[command(name = "tether", version, about = "Read and write a tether-relay room")]
+struct Cli {
+    /// The relay's base URL.
+    #[arg(long, env = "TETHER_RELAY_URL", default_value = "http://127.0.0.1:6420", global = true)]
+    relay: String,
+    /// How long to wait for the room's current state, in milliseconds.
+    #[arg(long, default_value_t = 5000, global = true)]
+    timeout_ms: u64,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Print the document, or the part at PATH, as JSON.
+    Get { room: String, path: Option<String> },
+    /// Set PATH to a JSON value (objects become nested maps).
+    Put { room: String, path: String, json: String },
+    /// Remove PATH.
+    Delete { room: String, path: String },
+    /// Print the value at PATH (or the whole document) now and after every change, as JSON lines.
+    Watch { room: String, path: Option<String> },
+}
+
+/// A joined room: the transport, its incoming messages and the document as
+/// the relay sent it.
+struct Room {
+    transport: NativeTransport,
+    rx: Box<dyn futures_util::Stream<Item = Result<TransportMessage, tether_client::SyncError>> + Unpin + Send>,
+    doc: LoroDoc,
+}
+
+fn loro_payload(msg: &TransportMessage) -> Option<&[u8]> {
+    match msg {
+        TransportMessage::Binary(d) if d.len() >= 4 && &d[..4] == b"%LOR" => Some(&d[4..]),
+        _ => None,
+    }
+}
+
+fn ephemeral_type(msg: &TransportMessage) -> Option<String> {
+    let body: &[u8] = match msg {
+        TransportMessage::Text(t) if t.starts_with("%EPH") => &t.as_bytes()[4..],
+        TransportMessage::Binary(d) if d.len() >= 4 && &d[..4] == b"%EPH" => &d[4..],
+        _ => return None,
+    };
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    v.get("type").and_then(|t| t.as_str()).map(str::to_string)
+}
+
+/// Joins ROOM and reads until the relay has sent the current state. On join
+/// the relay sends "joined", then the snapshot (if the room has content),
+/// then the participants list, so everything before that list is the state.
+async fn join(relay: &str, room: &str, timeout: Duration) -> Result<Room> {
+    let url = tether_client::resolve_gateway_url(relay, room)
+        .await
+        .with_context(|| format!("no room {room} at {relay}"))?;
+    let (transport, rx) = NativeTransport::connect(&url).await.context("could not connect to the relay")?;
+    let mut rx: Box<dyn futures_util::Stream<Item = _> + Unpin + Send> = Box::new(rx);
+    let doc = LoroDoc::new();
+    let ready = async {
+        while let Some(msg) = rx.next().await {
+            let msg = msg?;
+            if let Some(update) = loro_payload(&msg) {
+                doc.import(update).map_err(|e| anyhow!("bad update from the relay: {e}"))?;
+            } else if ephemeral_type(&msg).as_deref() == Some("participantsChanged") {
+                return Ok(());
+            }
+        }
+        bail!("the relay closed the connection")
+    };
+    tokio::time::timeout(timeout, ready).await.context("timed out waiting for the room's state")??;
+    Ok(Room { transport, rx, doc })
+}
+
+fn split(path: &str) -> Result<Vec<&str>> {
+    let parts: Vec<&str> = path.split('.').collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        bail!("bad path {path:?}: use dot-separated keys, like agents.theia");
+    }
+    Ok(parts)
+}
+
+fn to_json(v: LoroValue) -> serde_json::Value {
+    serde_json::to_value(v).unwrap_or(serde_json::Value::Null)
+}
+
+/// The value at PATH, or None when there is nothing there.
+fn value_at(doc: &LoroDoc, path: Option<&str>) -> Result<Option<serde_json::Value>> {
+    let Some(path) = path else { return Ok(Some(to_json(doc.get_deep_value()))) };
+    let parts = split(path)?;
+    let mut map = doc.get_map(parts[0]);
+    if parts.len() == 1 {
+        return Ok(Some(to_json(map.get_deep_value())));
+    }
+    for (i, key) in parts[1..].iter().enumerate() {
+        let last = i == parts.len() - 2;
+        match map.get(key) {
+            None => return Ok(None),
+            Some(v) if last => return Ok(Some(to_json(v.get_deep_value()))),
+            Some(ValueOrContainer::Value(_)) => return Ok(None),
+            Some(ValueOrContainer::Container(c)) => {
+                match c.into_map() {
+                    Ok(m) => map = m,
+                    Err(_) => return Ok(None),
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The map that holds PATH's last key, creating the maps on the way.
+fn parent_map<'a>(doc: &LoroDoc, parts: &[&'a str]) -> Result<(LoroMap, &'a str)> {
+    if parts.len() < 2 {
+        bail!("a path needs a root and a key, like claims.AIML-171");
+    }
+    let mut map = doc.get_map(parts[0]);
+    for key in &parts[1..parts.len() - 1] {
+        map = child_map(&map, key)?;
+    }
+    Ok((map, parts[parts.len() - 1]))
+}
+
+/// The mergeable map at KEY, replacing a plain value that is in the way.
+fn child_map(map: &LoroMap, key: &str) -> Result<LoroMap> {
+    match map.ensure_mergeable_map(key) {
+        Ok(m) => Ok(m),
+        Err(_) => {
+            map.delete(key)?;
+            Ok(map.ensure_mergeable_map(key)?)
+        }
+    }
+}
+
+/// Writes a JSON value under KEY: objects as nested maps, the rest as values.
+fn write(map: &LoroMap, key: &str, value: &serde_json::Value) -> Result<()> {
+    match value {
+        serde_json::Value::Object(fields) => {
+            // Replaces the object: its old fields go, the given ones are set.
+            let child = child_map(map, key)?;
+            child.clear()?;
+            for (k, v) in fields {
+                write(&child, k, v)?;
+            }
+        }
+        other => {
+            let v: LoroValue = serde_json::from_value(other.clone())?;
+            map.insert(key, v)?;
+        }
+    }
+    Ok(())
+}
+
+/// Commits the local change and sends it to the relay as one update.
+async fn send_change(room: &mut Room, before: &loro::VersionVector) -> Result<()> {
+    room.doc.commit();
+    let update = room.doc.export(ExportMode::updates(before))?;
+    let mut msg = b"%LOR".to_vec();
+    msg.extend_from_slice(&update);
+    room.transport.send_binary(msg).await?;
+    // The protocol has no acknowledgement: give the relay a moment to take
+    // the update before the connection closes.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    room.transport.close().await.ok();
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let timeout = Duration::from_millis(cli.timeout_ms);
+    match cli.command {
+        Command::Get { room, path } => {
+            let mut r = join(&cli.relay, &room, timeout).await?;
+            let v = value_at(&r.doc, path.as_deref())?;
+            r.transport.close().await.ok();
+            match v {
+                Some(v) => println!("{}", serde_json::to_string_pretty(&v)?),
+                None => std::process::exit(1),
+            }
+        }
+        Command::Put { room, path, json } => {
+            let value: serde_json::Value = serde_json::from_str(&json).context("the value is not JSON")?;
+            let parts = split(&path)?;
+            let mut r = join(&cli.relay, &room, timeout).await?;
+            let before = r.doc.oplog_vv();
+            let (map, key) = parent_map(&r.doc, &parts)?;
+            write(&map, key, &value)?;
+            send_change(&mut r, &before).await?;
+        }
+        Command::Delete { room, path } => {
+            let parts = split(&path)?;
+            let mut r = join(&cli.relay, &room, timeout).await?;
+            let before = r.doc.oplog_vv();
+            let (map, key) = parent_map(&r.doc, &parts)?;
+            map.delete(key)?;
+            send_change(&mut r, &before).await?;
+        }
+        Command::Watch { room, path } => {
+            let mut r = join(&cli.relay, &room, timeout).await?;
+            let mut last = value_at(&r.doc, path.as_deref())?;
+            println!("{}", serde_json::to_string(&last)?);
+            while let Some(msg) = r.rx.next().await {
+                let msg = msg?;
+                if let Some(update) = loro_payload(&msg) {
+                    r.doc.import(update).map_err(|e| anyhow!("bad update from the relay: {e}"))?;
+                    let now = value_at(&r.doc, path.as_deref())?;
+                    if now != last {
+                        println!("{}", serde_json::to_string(&now)?);
+                        last = now;
+                    }
+                }
+            }
+            bail!("the relay closed the connection");
+        }
+    }
+    Ok(())
+}

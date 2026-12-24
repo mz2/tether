@@ -11,6 +11,8 @@ categories = ["network-programming", "data-structures"]
 [features]
 default = []
 native = ["tokio", "tokio-tungstenite", "reqwest"]
+# The `tether` command-line tool.
+cli = ["native", "dep:clap", "dep:anyhow", "tokio/rt-multi-thread"]
 wasm = ["wasm-bindgen", "wasm-bindgen-futures", "web-sys", "js-sys"]
 
 [dependencies]
@@ -25,6 +27,10 @@ tokio = { version = "1", features = ["rt", "sync", "time", "macros"], optional =
 tokio-tungstenite = { version = "0.24", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 futures-util = "0.3"
+
+# Command-line tool
+clap = { version = "4", features = ["derive", "env"], optional = true }
+anyhow = { version = "1", optional = true }
 
 # WASM dependencies
 wasm-bindgen = { version = "0.2", optional = true }
@@ -47,3 +53,8 @@ js-sys = { version = "0.3", optional = true }
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
 proptest = "1"
+
+[[bin]]
+name = "tether"
+path = "src/bin/tether.rs"
+required-features = ["cli"]

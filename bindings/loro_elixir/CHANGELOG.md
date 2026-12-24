@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Loro 1.20.0 (pinned exactly, with its internal crates), from 1.10
+
 ## 0.1.0
 
 - Initial release

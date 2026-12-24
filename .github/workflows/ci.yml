@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The Rust client and the tether command.
+  client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo build -p tether-client --features cli
+      - run: cargo check -p tether-client --features wasm --target wasm32-unknown-unknown
+
+  # The Loro bindings (Rustler NIF) and the relay built on them.
+  elixir:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27.2"
+          elixir-version: "1.17.3"
+      - name: bindings
+        working-directory: bindings/loro_elixir
+        run: mix deps.get && mix test
+      - name: relay
+        working-directory: relay
+        run: mix deps.get && mix test
+
+  # The Rust client against a running relay: the wire protocol both ends speak.
+  compat:
+    runs-on: ubuntu-latest
+    needs: [client, elixir]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27.2"
+          elixir-version: "1.17.3"
+      - name: Start the relay
+        working-directory: relay
+        run: |
+          mix deps.get && mix compile
+          PORT=6420 mix run --no-halt &
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:6420/health >/dev/null && exit 0
+            sleep 1
+          done
+          echo "relay did not start" && exit 1
+      - name: Compatibility tests
+        env:
+          TETHER_RELAY_URL: http://127.0.0.1:6420
+        run: cargo test -p tether-compat-tests -- --ignored --test-threads=1
