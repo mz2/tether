@@ -1,0 +1,21 @@
+[package]
+name = "xv-loro-1_10"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Its own workspace and lockfile: this build pins Loro 1.10.8, the other
+# directory beside it another version (see ../run.sh).
+[workspace]
+
+[[bin]]
+name = "xv"
+path = "../xv.rs"
+
+
+[dependencies]
+loro = "=1.10.8"
+serde_json = "1"
+
+[features]
+mergeable = []  # only the 1.20 build has mergeable maps

@@ -112,6 +112,29 @@ resolution, which the relay replaced; it is kept so existing clients work.
 | `tests/compat/` | the Rust client against a running relay: the wire protocol end to end |
 | `skills/tether/` | a skill that teaches coding agents to share state through a room |
 
+## Compatibility
+
+The relay and the clients pin one Loro version, 1.20; Orbiter's deployed
+apps were built on 1.10, as tether was until it moved. `tests/loro-versions/`
+checks the two together:
+
+- **Documents** (`run.sh`): a document with every kind of content, written
+  by either version over several commits, reads the same in the other, as a
+  snapshot and as a full update history; concurrent edits made in each
+  version merge to the same result whichever version merges them; and each
+  version can continue and re-snapshot what the other wrote.
+- **Over the wire** (`relay.sh`): the 1.10 client's tests against a 1.20
+  relay, and the 1.20 client's and the `tether` command's against a 1.10
+  relay.
+
+All of these pass, with one exception: **Loro 1.10 cannot read mergeable
+maps**, which 1.20 added and the `tether` command uses for JSON objects.
+1.10 imports them without an error but sees binary values where the maps
+should be and their contents under internal names. The relay does not
+interpret documents, so this only matters when a 1.10 client reads a room
+something like the `tether` command has written to: keep such rooms apart
+from 1.10 clients until those are upgraded.
+
 ## Configuration
 
 The relay reads its settings from the environment:

@@ -64,7 +64,9 @@ internal crates:
 2. `bindings/loro_elixir/native/loro_nif/Cargo.toml`, then the same
    `cargo update` commands in that directory.
 
-Run every test suite after a bump, and note it in
+Run every test suite after a bump, and `tests/loro-versions/` against the
+version clients in the field still run (add a `vX_Y` crate for the new one;
+see the README's Compatibility section). Note the bump in
 `bindings/loro_elixir/CHANGELOG.md`. Prefer releases at least two weeks old.
 
 **The relay has no authentication.** Do not add features that encourage

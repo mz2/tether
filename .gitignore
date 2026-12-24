@@ -5,3 +5,4 @@
 **/native/*/target/
 erl_crash.dump
 .elixir_ls/
+tests/loro-versions/*/target/
