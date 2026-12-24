@@ -1,0 +1,7 @@
+/target/
+**/_build/
+**/deps/
+**/priv/native/
+**/native/*/target/
+erl_crash.dump
+.elixir_ls/

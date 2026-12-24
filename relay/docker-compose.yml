@@ -1,0 +1,59 @@
+# Docker Compose for local development and testing
+#
+# Usage:
+#   Local dev (in-memory):
+#     docker compose up app
+#
+#   With Postgres:
+#     docker compose --profile db up
+
+services:
+  # Main application
+  app:
+    build:
+      context: ..
+      dockerfile: relay/Dockerfile
+    ports:
+      - "6420:6420"
+    environment:
+      - PORT=6420
+      - MIX_ENV=prod
+
+  # PostgreSQL (optional persistence)
+  postgres:
+    image: postgres:16-alpine
+    profiles:
+      - db
+    environment:
+      - POSTGRES_USER=tether
+      - POSTGRES_PASSWORD=tether
+      - POSTGRES_DB=tether_relay
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tether"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # App with Postgres
+  app-with-db:
+    build:
+      context: ..
+      dockerfile: relay/Dockerfile
+    profiles:
+      - db
+    ports:
+      - "6420:6420"
+    environment:
+      - PORT=6420
+      - MIX_ENV=prod
+      - DATABASE_URL=postgresql://tether:tether@postgres:5432/tether_relay
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres-data:

@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["client", "tests/compat"]
+# The Elixir bindings' NIF is built by Rustler, as its own crate.
+exclude = ["bindings/loro_elixir/native/loro_nif"]
+
+[workspace.dependencies]
+loro = "1.10.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

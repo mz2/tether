@@ -1,0 +1,12 @@
+[package]
+name = "tether-compat-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tether-client = { path = "../../client", features = ["native"] }
+loro = "1.10.8"
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+serde_json = "1"
