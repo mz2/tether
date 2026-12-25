@@ -27,3 +27,10 @@ end
 if database_url = System.get_env("DATABASE_URL") do
   config :tether_relay, database_url: database_url
 end
+
+if digest = System.get_env("TETHER_TOKEN_SHA256") do
+  case Base.decode16(digest, case: :mixed) do
+    {:ok, <<hash::binary-size(32)>>} -> config :tether_relay, :token_sha256, hash
+    _ -> raise "TETHER_TOKEN_SHA256 must be a 64-digit hexadecimal SHA-256 digest"
+  end
+end

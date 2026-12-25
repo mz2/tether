@@ -62,6 +62,21 @@ fn ephemeral(message: &TransportMessage) -> Option<Value> {
     serde_json::from_slice(bytes.strip_prefix(b"%EPH")?).ok()
 }
 
+impl SyncClient<crate::NativeTransport> {
+    /// Authenticate this gateway connection using an application credential.
+    pub async fn connect_with_credentials(
+        &mut self,
+        auth: &crate::RelayCredentials,
+    ) -> Result<(), SyncError> {
+        if self.is_connected() {
+            return Ok(());
+        }
+        let (transport, receiver) =
+            crate::NativeTransport::connect_with_credentials(&self.url, auth).await?;
+        self.accept(transport, receiver).await
+    }
+}
+
 impl<T: Transport + 'static> SyncClient<T> {
     /// Create a client for an already resolved WebSocket gateway URL.
     pub fn new(url: &str) -> Self {
@@ -78,7 +93,11 @@ impl<T: Transport + 'static> SyncClient<T> {
         if self.is_connected() {
             return Ok(());
         }
-        let (transport, mut receiver) = T::connect(&self.url).await?;
+        let (transport, receiver) = T::connect(&self.url).await?;
+        self.accept(transport, receiver).await
+    }
+
+    async fn accept(&mut self, transport: T, mut receiver: T::Receiver) -> Result<(), SyncError> {
         let msg = tokio::time::timeout(JOIN_TIMEOUT, receiver.next())
             .await
             .map_err(|_| SyncError::ConnectionFailed("timed out waiting for joined".into()))?

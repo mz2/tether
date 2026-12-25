@@ -28,23 +28,21 @@ use futures_util::StreamExt;
 use loro::{ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
 use tether_client::transport::native::NativeTransport;
 use tether_client::transport::{Transport, TransportMessage};
-use tether_client::{RoomEvent, SyncClient};
+use tether_client::{RelayCredentials, RoomEvent, SyncClient};
 use tokio::sync::{mpsc, RwLock};
 
 #[derive(Parser)]
 #[command(name = "tether", version, about = "Read and write a tether-relay room")]
 struct Cli {
     /// The relay's base URL.
-    #[arg(
-        long,
-        env = "TETHER_RELAY_URL",
-        default_value = "http://127.0.0.1:6420",
-        global = true
-    )]
-    relay: String,
-    /// How long to wait for the room's current state, in milliseconds.
-    #[arg(long, default_value_t = 5000, global = true)]
-    timeout_ms: u64,
+    #[arg(long, env = "TETHER_RELAY_URL", global = true)]
+    relay: Option<String>,
+    /// Private JSON file containing an HTTPS relay origin and its bearer token.
+    #[arg(long, env = "TETHER_CREDENTIALS_FILE", global = true)]
+    credentials_file: Option<std::path::PathBuf>,
+    /// Room timeout in milliseconds (5000, or 20000 for authenticated TLS).
+    #[arg(long, global = true)]
+    timeout_ms: Option<u64>,
     #[command(subcommand)]
     command: Command,
 }
@@ -97,16 +95,54 @@ fn ephemeral_type(msg: &TransportMessage) -> Option<String> {
     v.get("type").and_then(|t| t.as_str()).map(str::to_string)
 }
 
+enum Endpoint {
+    Anonymous(String),
+    Private(RelayCredentials),
+}
+
+impl Endpoint {
+    fn new(relay: Option<String>, file: Option<std::path::PathBuf>) -> Result<Self> {
+        if let Some(path) = file {
+            let bytes = std::fs::read(path).context("cannot read credentials file")?;
+            let auth: RelayCredentials = serde_json::from_slice(&bytes)
+                .map_err(|_| anyhow!("expected a credentials file with relay and token"))?;
+            let origin = auth
+                .origin()
+                .context("credentials require an HTTPS origin and a nonempty token")?;
+            if relay
+                .as_ref()
+                .is_some_and(|url| url.trim_end_matches('/') != origin)
+            {
+                bail!("credential belongs to a different relay");
+            }
+            return Ok(Self::Private(auth));
+        }
+        Ok(Self::Anonymous(
+            relay.unwrap_or_else(|| "http://127.0.0.1:6420".to_owned()),
+        ))
+    }
+
+    async fn resolve(&self, room: &str) -> Result<String, tether_client::SyncError> {
+        match self {
+            Self::Private(auth) => auth.resolve(room).await,
+            Self::Anonymous(url) => tether_client::resolve_gateway_url(url, room).await,
+        }
+    }
+}
+
 /// Joins ROOM and reads until the relay has sent the current state. On join
 /// the relay sends "joined", then the snapshot (if the room has content),
 /// then the participants list, so everything before that list is the state.
-async fn join(relay: &str, room: &str, timeout: Duration) -> Result<Room> {
-    let url = tether_client::resolve_gateway_url(relay, room)
+async fn join(relay: &Endpoint, room: &str, timeout: Duration) -> Result<Room> {
+    let url = relay
+        .resolve(room)
         .await
-        .with_context(|| format!("no room {room} at {relay}"))?;
-    let (transport, rx) = NativeTransport::connect(&url)
-        .await
-        .context("could not connect to the relay")?;
+        .context("could not resolve room")?;
+    let (transport, rx) = match relay {
+        Endpoint::Private(auth) => NativeTransport::connect_with_credentials(&url, auth).await,
+        Endpoint::Anonymous(_) => NativeTransport::connect(&url).await,
+    }
+    .context("could not connect to the relay")?;
     let mut rx: Box<dyn futures_util::Stream<Item = _> + Unpin + Send> = Box::new(rx);
     let doc = LoroDoc::new();
     let ready = async {
@@ -244,12 +280,15 @@ async fn send_change(room: &mut Room, before: &loro::VersionVector) -> Result<()
 
 /// Keep reading the relay while stdin is idle. A blocking stdin read on a
 /// Tokio worker would prevent shutdown when the relay disconnects.
-async fn stream(relay: &str, room: &str, path: &str, timeout: Duration) -> Result<()> {
+async fn stream(relay: &Endpoint, room: &str, path: &str, timeout: Duration) -> Result<()> {
     let parts = split_entry(path)?;
     let handle = tokio::time::timeout(timeout, async {
-        let url = tether_client::resolve_gateway_url(relay, room).await?;
+        let url = relay.resolve(room).await?;
         let mut client = SyncClient::<NativeTransport>::new(&url);
-        client.connect().await?;
+        match relay {
+            Endpoint::Private(auth) => client.connect_with_credentials(auth).await?,
+            Endpoint::Anonymous(_) => client.connect().await?,
+        }
         client
             .join_room(room, Arc::new(RwLock::new(LoroDoc::new())))
             .await
@@ -293,10 +332,16 @@ async fn stream(relay: &str, room: &str, path: &str, timeout: Duration) -> Resul
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let timeout = Duration::from_millis(cli.timeout_ms);
+    let relay = Endpoint::new(cli.relay, cli.credentials_file)?;
+    let default_ms = if matches!(relay, Endpoint::Private(_)) {
+        20_000
+    } else {
+        5_000
+    };
+    let timeout = Duration::from_millis(cli.timeout_ms.unwrap_or(default_ms));
     match cli.command {
         Command::Get { room, path } => {
-            let mut r = join(&cli.relay, &room, timeout).await?;
+            let mut r = join(&relay, &room, timeout).await?;
             let v = value_at(&r.doc, path.as_deref())?;
             r.transport.close().await.ok();
             match v {
@@ -312,23 +357,23 @@ async fn main() -> Result<()> {
             }
             .context("the value is not JSON")?;
             let parts = split_entry(&path)?;
-            let mut r = join(&cli.relay, &room, timeout).await?;
+            let mut r = join(&relay, &room, timeout).await?;
             let before = r.doc.oplog_vv();
             let (map, key) = parent_map(&r.doc, &parts)?;
             write(&map, key, &value)?;
             send_change(&mut r, &before).await?;
         }
-        Command::Stream { room, path } => stream(&cli.relay, &room, &path, timeout).await?,
+        Command::Stream { room, path } => stream(&relay, &room, &path, timeout).await?,
         Command::Delete { room, path } => {
             let parts = split_entry(&path)?;
-            let mut r = join(&cli.relay, &room, timeout).await?;
+            let mut r = join(&relay, &room, timeout).await?;
             let before = r.doc.oplog_vv();
             let (map, key) = parent_map(&r.doc, &parts)?;
             map.delete(key)?;
             send_change(&mut r, &before).await?;
         }
         Command::Watch { room, path } => {
-            let mut r = join(&cli.relay, &room, timeout).await?;
+            let mut r = join(&relay, &room, timeout).await?;
             let mut last = value_at(&r.doc, path.as_deref())?;
             println!("{}", serde_json::to_string(&last)?);
             while let Some(msg) = r.rx.next().await {

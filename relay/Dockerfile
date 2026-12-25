@@ -9,17 +9,18 @@
 # Stage 2: Slim runtime image
 
 # --- Build stage ---
-FROM hexpm/elixir:1.17.3-erlang-27.2-debian-bookworm-20241016 AS builder
+FROM hexpm/elixir:1.18.6-erlang-27.3.4.21-debian-bookworm-20261218-slim AS builder
 
 # Install build dependencies (Rust + C compiler for NIF)
 RUN apt-get update && apt-get install -y \
+    ca-certificates \
     curl \
     build-essential \
     git \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Rust
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 ENV PATH="/root/.cargo/bin:${PATH}"
 
 WORKDIR /app
@@ -27,7 +28,7 @@ WORKDIR /app
 # Install hex + rebar
 RUN mix local.hex --force && mix local.rebar --force
 
-ENV MIX_ENV=prod
+ENV MIX_ENV=prod CARGO_BUILD_JOBS=4
 
 # Copy loro_elixir (NIF dependency) first for caching
 COPY bindings/loro_elixir/ bindings/loro_elixir/

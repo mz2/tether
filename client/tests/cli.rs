@@ -196,3 +196,42 @@ fn stream_replaces_one_path_and_preserves_remote_changes() {
     assert_eq!(get(&r, "sessions.one"), Some(json!({"t3":"idle"})));
     assert_eq!(get(&r, "agents.two.t2.task"), Some(json!("keep")));
 }
+
+#[test]
+fn application_credentials_are_bound_to_one_https_origin() {
+    let path = std::env::temp_dir().join(room("credentials"));
+    for (origin, other, reason) in [
+        (
+            "https://relay.example",
+            "https://other.example",
+            "different relay",
+        ),
+        (
+            "http://relay.example",
+            "http://relay.example",
+            "HTTPS origin",
+        ),
+        (
+            "https://relay.example/path",
+            "https://relay.example/path",
+            "HTTPS origin",
+        ),
+    ] {
+        std::fs::write(
+            &path,
+            json!({"relay": origin, "token":"private-test-token"}).to_string(),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+            .env("TETHER_CREDENTIALS_FILE", &path)
+            .args(["--relay", other, "get", "demo"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(reason), "{err}");
+        assert!(!err.contains("private-test-token"));
+    }
+    std::fs::remove_file(path).unwrap();
+}

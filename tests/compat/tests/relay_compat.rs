@@ -789,3 +789,22 @@ async fn sync_client_receives_initial_state_live_edits_and_presence() {
     ));
     a.disconnect().await.unwrap();
 }
+
+#[tokio::test]
+async fn credentials_reject_plaintext_and_unrelated_gateways_before_connecting() {
+    let auth: tether_client::RelayCredentials = serde_json::from_value(serde_json::json!({
+        "relay": "https://relay.example", "token": "test", "connect_ip": "127.0.0.1"
+    }))
+    .unwrap();
+    for url in [
+        "ws://relay.example/gateway/a/websocket/",
+        "wss://relay.example.invalid/gateway/a/websocket/",
+        "wss://relay.example:9999/gateway/a/websocket/",
+        "wss://relay.example/other",
+    ] {
+        assert!(matches!(
+            NativeTransport::connect_with_credentials(url, &auth).await,
+            Err(SyncError::AccessDenied)
+        ));
+    }
+}

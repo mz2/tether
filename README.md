@@ -156,9 +156,14 @@ There is a Dockerfile (build from the repository root:
 `docker build -f relay/Dockerfile .`), a Docker Compose file with an optional
 Postgres, and a Fly.io example. See [`relay/README.md`](relay/README.md).
 
-> **The relay has no authentication.** Anyone who can reach it and knows (or
-> guesses) a room's name can read and write that room. Run it on a private
-> network (e.g. Tailscale) or behind an authenticating proxy.
+> **By default the relay has no authentication.** Anyone who can reach it and
+> knows or guesses a room name can read and write that room. Keep it private.
+> Never put secrets, credentials or sensitive data in a room.
+
+To protect a dedicated relay, configure an application credential as described
+in [the relay guide](relay/README.md#application-credentials). The native CLI
+accepts `--credentials-file` or `TETHER_CREDENTIALS_FILE`. One credential grants
+read and write access to **all rooms on that relay**.
 
 ## Using it with coding agents
 

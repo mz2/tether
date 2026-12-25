@@ -49,6 +49,8 @@ pub mod transport;
 pub mod client;
 
 pub use actor_resolution::resolve_gateway_url;
+#[cfg(feature = "native")]
+pub use actor_resolution::RelayCredentials;
 pub use error::SyncError;
 pub use reconnect::{Backoff, BackoffConfig, ReconnectionManager};
 

@@ -91,7 +91,7 @@ async fn resolve_actor_id(base_url: &str, room_id: &str) -> Result<String, SyncE
     let body = actor_request_body(room_id);
 
     #[cfg(feature = "native")]
-    return resolve_actor_id_native(&url, &body).await;
+    return resolve_actor_id_native(&url, &body, None).await;
 
     #[cfg(feature = "wasm")]
     return resolve_actor_id_wasm(&url, &body).await;
@@ -105,11 +105,79 @@ async fn resolve_actor_id(base_url: &str, room_id: &str) -> Result<String, SyncE
     }
 }
 
+/// Application credentials bound to one HTTPS relay. Never include these in logs.
 #[cfg(feature = "native")]
-async fn resolve_actor_id_native(url: &str, body: &str) -> Result<String, SyncError> {
-    let client = reqwest::Client::new();
-    let resp = client
-        .put(url)
+#[derive(serde::Deserialize)]
+pub struct RelayCredentials {
+    relay: String,
+    pub(crate) token: String,
+    pub(crate) connect_ip: Option<std::net::IpAddr>,
+}
+
+#[cfg(feature = "native")]
+impl RelayCredentials {
+    /// Check that the configured URL identifies only a secure origin.
+    pub fn origin(&self) -> Result<&str, SyncError> {
+        let origin = self.relay.strip_suffix('/').unwrap_or(&self.relay);
+        let base = reqwest::Url::parse(origin).map_err(|_| SyncError::AccessDenied)?;
+        if base.scheme() != "https"
+            || base.origin().ascii_serialization() != origin
+            || self.token.is_empty()
+        {
+            return Err(SyncError::AccessDenied);
+        }
+        Ok(origin)
+    }
+
+    /// Resolve a room using this credential without following redirects.
+    pub async fn resolve(&self, room_id: &str) -> Result<String, SyncError> {
+        let origin = self.origin()?;
+        let id = resolve_actor_id_native(
+            &format!("{origin}/actors"),
+            &actor_request_body(room_id),
+            Some(self),
+        )
+        .await?;
+        Ok(build_gateway_url(origin, &id))
+    }
+
+    pub(crate) fn check_gateway(&self, url: &str) -> Result<(), SyncError> {
+        let origin = self.origin()?.trim_start_matches("https://");
+        if !url.starts_with(&format!("wss://{origin}/gateway/")) {
+            return Err(SyncError::AccessDenied);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "native")]
+async fn resolve_actor_id_native(
+    url: &str,
+    body: &str,
+    auth: Option<&RelayCredentials>,
+) -> Result<String, SyncError> {
+    let mut builder = reqwest::Client::builder();
+    if let Some(auth) = auth {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+        // A private resolver may reject a public name with a tailnet address.
+        // Override only the TCP destination. TLS must still verify the name.
+        if let Some(ip) = auth.connect_ip {
+            let origin =
+                reqwest::Url::parse(auth.origin()?).map_err(|_| SyncError::AccessDenied)?;
+            let host = origin.host_str().ok_or(SyncError::AccessDenied)?;
+            builder = builder
+                .no_proxy()
+                .resolve(host, (ip, origin.port().unwrap_or(443)).into());
+        }
+    }
+    let client = builder
+        .build()
+        .map_err(|e| SyncError::ConnectionFailed(e.to_string()))?;
+    let mut request = client.put(url);
+    if let Some(auth) = auth {
+        request = request.bearer_auth(&auth.token);
+    }
+    let resp = request
         .header("Content-Type", "application/json")
         .body(body.to_string())
         .send()

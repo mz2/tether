@@ -8,13 +8,43 @@ defmodule TetherRelay.Router do
   """
   use Plug.Router
 
-  plug Plug.Logger
-  plug Corsica,
+  plug(Plug.Logger)
+
+  plug(Corsica,
     origins: {__MODULE__, :allowed_origin?, []},
     allow_methods: ~w(GET PUT POST OPTIONS),
     allow_headers: ~w(content-type)
-  plug :match
-  plug :dispatch
+  )
+
+  plug(:authorize)
+  plug(:match)
+  plug(:dispatch)
+
+  # A gateway URL is deterministic and can be used without calling /actors.
+  # Authenticate both requests before creating a room or sending any snapshot.
+  defp authorize(%{method: "GET", path_info: ["health"]} = conn, _opts), do: conn
+
+  defp authorize(conn, _opts) do
+    case Application.get_env(:tether_relay, :token_sha256) do
+      nil ->
+        conn
+
+      digest ->
+        if authorized?(get_req_header(conn, "authorization"), digest) do
+          delete_req_header(conn, "authorization")
+        else
+          conn
+          |> put_resp_header("www-authenticate", "Bearer")
+          |> send_resp(401, "Unauthorized")
+          |> halt()
+        end
+    end
+  end
+
+  defp authorized?(["Bearer " <> token], digest) when byte_size(token) > 0,
+    do: Plug.Crypto.secure_compare(:crypto.hash(:sha256, token), digest)
+
+  defp authorized?(_, _), do: false
 
   # --- Health check ---
 
@@ -126,9 +156,11 @@ defmodule TetherRelay.Router do
 
   defp origin_matches?(pattern, origin) do
     case String.split(pattern, "*.", parts: 2) do
-      [scheme, domain] -> String.starts_with?(origin, scheme) and String.ends_with?(origin, "." <> domain)
-      [exact] -> exact == origin
+      [scheme, domain] ->
+        String.starts_with?(origin, scheme) and String.ends_with?(origin, "." <> domain)
+
+      [exact] ->
+        exact == origin
     end
   end
-
 end

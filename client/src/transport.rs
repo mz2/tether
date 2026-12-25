@@ -60,6 +60,8 @@ pub mod native {
     use futures_util::stream::SplitSink;
     use futures_util::{SinkExt, Stream, StreamExt};
     use tokio::net::TcpStream;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::header::{HeaderValue, AUTHORIZATION};
     use tokio_tungstenite::tungstenite::protocol::Message;
     use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
     use tracing::{debug, error};
@@ -113,15 +115,38 @@ pub mod native {
         }
     }
 
-    impl Transport for NativeTransport {
-        type Receiver = NativeReceiver;
+    impl NativeTransport {
+        /// Connect to a TLS gateway with an application credential on the upgrade request.
+        pub async fn connect_with_credentials(
+            url: &str,
+            auth: &crate::RelayCredentials,
+        ) -> Result<(Self, NativeReceiver), SyncError> {
+            auth.check_gateway(url)?;
+            Self::open(url, Some(auth)).await
+        }
 
-        async fn connect(url: &str) -> Result<(Self, Self::Receiver), SyncError> {
-            debug!(url = %url, "Connecting to WebSocket server");
-
-            let (ws_stream, _) = connect_async(url)
-                .await
+        async fn open(
+            url: &str,
+            auth: Option<&crate::RelayCredentials>,
+        ) -> Result<(Self, NativeReceiver), SyncError> {
+            let mut request = url
+                .into_client_request()
                 .map_err(|e| SyncError::ConnectionFailed(e.to_string()))?;
+            if let Some(auth) = auth {
+                let mut value = HeaderValue::from_str(&format!("Bearer {}", auth.token))
+                    .map_err(|_| SyncError::AccessDenied)?;
+                value.set_sensitive(true);
+                request.headers_mut().insert(AUTHORIZATION, value);
+            }
+            let (ws_stream, _) = if let Some(ip) = auth.and_then(|a| a.connect_ip) {
+                let tcp = TcpStream::connect((ip, request.uri().port_u16().unwrap_or(443)))
+                    .await
+                    .map_err(|e| SyncError::ConnectionFailed(e.to_string()))?;
+                tokio_tungstenite::client_async_tls(request, tcp).await
+            } else {
+                connect_async(request).await
+            }
+            .map_err(|e| SyncError::ConnectionFailed(e.to_string()))?;
 
             let (sink, stream) = ws_stream.split();
 
@@ -134,6 +159,14 @@ pub mod native {
                 },
                 NativeReceiver { inner: stream },
             ))
+        }
+    }
+
+    impl Transport for NativeTransport {
+        type Receiver = NativeReceiver;
+
+        async fn connect(url: &str) -> Result<(Self, Self::Receiver), SyncError> {
+            Self::open(url, None).await
         }
 
         async fn send_binary(&mut self, data: Vec<u8>) -> Result<(), SyncError> {
