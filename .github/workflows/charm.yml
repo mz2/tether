@@ -1,8 +1,10 @@
 name: Kubernetes charm
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
+    tags: ['v*']
     paths: &inputs
       - charm/**
       - relay/**
@@ -16,14 +18,26 @@ permissions:
 
 jobs:
   charm:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: tether-relay:git-${{ github.sha }}-${{ matrix.arch }}
+      PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Fetch the PostgreSQL interface and test dependencies
         working-directory: charm
-        env:
-          PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
         run: |
           sudo snap install charmcraft --classic
           charmcraft fetch-libs
@@ -36,10 +50,37 @@ jobs:
           ruff check src tests
           ruff format --check src tests
           pytest -q tests/test_charm.py
+      - name: Pack and check the charm on the disposable runner
+        working-directory: charm
+        run: |
+          charmcraft pack --platform "$ARCH" --destructive-mode
+          unzip -q "tether-k8s_${ARCH}.charm" -d "$RUNNER_TEMP/unpacked"
+          cd "$RUNNER_TEMP/unpacked"
+          test -x src/charm.py
+          PYTHONPATH=venv:src:lib /usr/bin/python3 -S -c 'import charm'
       - name: Build the release image
-        run: docker build -f relay/Dockerfile -t tether-charm-test:local .
+        run: |
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -f relay/Dockerfile -t "$IMAGE" .
+          test "$(docker image inspect --format '{{.Architecture}}' "$IMAGE")" = "$ARCH"
       - name: Check PostgreSQL over TLS, an outage and restart recovery
         working-directory: charm
-        env:
-          TETHER_TEST_IMAGE: tether-charm-test:local
-        run: pytest -q tests/test_image.py
+        run: TETHER_TEST_IMAGE="$IMAGE" pytest -q tests/test_image.py
+      - name: Bundle the tested image with its matching charm
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir bundle
+          cp "charm/tether-k8s_${ARCH}.charm" bundle/
+          cd bundle
+          docker save "$IMAGE" | gzip -1 > "tether-relay_${ARCH}.tar.gz"
+          printf '%s\n' "$IMAGE" > image.txt
+          printf '%s\n' "$GITHUB_SHA" > revision.txt
+          sha256sum *.charm *.tar.gz image.txt revision.txt > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: tether-${{ github.sha }}-${{ matrix.arch }}
+          path: bundle/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

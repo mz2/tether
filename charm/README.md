@@ -9,6 +9,29 @@ unexposed and restrict TCP port 6420 to the intended callers.
 Two relays could overwrite each other's snapshots. The charm stops serving
 when it detects multiple units. Separate deployments need separate databases.
 
+## Use a tested build
+
+The Kubernetes charm workflow builds native AMD64 and ARM64 pairs on relevant
+pushes to main, version tags and manual runs. Each artifact is named
+`tether-<commit>-<architecture>` and kept for 14 days. The workflow never
+pushes to a registry or Charmhub.
+
+Download the artifact for your cluster from the workflow run. In the
+extracted directory verify the checksums, load the tested image, then tag
+and push it to a registry the cluster can read. For ARM64 substitute
+`arm64` for `amd64` in the filenames and image tag.
+
+```sh
+sha256sum -c SHA256SUMS
+docker load -i tether-relay_amd64.tar.gz
+IMAGE="registry.example.org/internal/tether:git-$(cat revision.txt)-amd64"
+docker tag "$(cat image.txt)" "$IMAGE"
+docker push "$IMAGE"
+```
+
+Continue with [deployment](#deploy-in-the-intended-kubernetes-model) in
+the same directory.
+
 ## Build the image and charm
 
 Use the same checkout for both. Older images can ignore the database file
