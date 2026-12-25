@@ -1,0 +1,11 @@
+**
+!bindings/loro_elixir/
+!relay/mix.exs
+!relay/mix.lock
+!relay/config/
+!relay/lib/
+**/target
+**/_build
+**/deps
+**/priv/native
+**/erl_crash.dump

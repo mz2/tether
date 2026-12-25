@@ -1,0 +1,12 @@
+*.charm
+*.charmcraft*
+.charmcraft/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+build/
+parts/
+stage/
+prime/
+/lib/

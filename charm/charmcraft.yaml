@@ -1,0 +1,69 @@
+name: tether-k8s
+type: charm
+title: Tether
+summary: Run a private Tether document relay backed by PostgreSQL.
+description: |
+  Synchronise Loro documents and ephemeral presence over WebSockets.
+  This single-unit relay requires a PostgreSQL relation and an application
+  token digest. Supply the relay image from your own registry.
+base: ubuntu@24.04
+platforms:
+  amd64:
+  arm64:
+assumes:
+  - k8s-api
+  - juju >= 3.6.4
+
+parts:
+  charm:
+    plugin: charm
+    source: .
+    # The generated dispatch script executes the entry point directly.
+    override-prime: |
+      craftctl default
+      chmod 0755 "$CRAFT_PRIME/src/charm.py"
+    prime:
+      - -tests
+      - -src/__pycache__
+      - -lib/**/__pycache__
+      - -requirements-dev.txt
+      - -requirements.in
+      - -pyproject.toml
+    charm-binary-python-packages: [PyYAML]
+
+# postgresql-k8s 16/stable uses the v0 database request and secret format.
+charm-libs:
+  - lib: data_platform_libs.data_interfaces
+    version: "0.59"
+
+containers:
+  relay:
+    resource: relay-image
+resources:
+  relay-image:
+    type: oci-image
+    description: Tether release built from relay/Dockerfile in this repository.
+
+requires:
+  database:
+    interface: postgresql_client
+    limit: 1
+
+config:
+  options:
+    token-sha256:
+      type: string
+      default: ""
+      description: SHA-256 hex digest of a random application bearer token. Never enter the token itself.
+    max-connections:
+      type: int
+      default: 8
+      description: Maximum simultaneous WebSocket connections per room.
+    require-database-tls:
+      type: boolean
+      default: false
+      description: Block startup if PostgreSQL does not advertise TLS. Advertised TLS is always verified.
+
+peers:
+  replicas:
+    interface: tether_replicas

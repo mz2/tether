@@ -1,0 +1,4 @@
+-r requirements.txt
+ops[testing]
+pytest>=8
+ruff

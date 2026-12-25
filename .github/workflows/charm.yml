@@ -1,0 +1,45 @@
+name: Kubernetes charm
+
+on:
+  push:
+    branches: [main]
+    paths: &inputs
+      - charm/**
+      - relay/**
+      - bindings/loro_elixir/**
+      - .github/workflows/charm.yml
+  pull_request:
+    paths: *inputs
+
+permissions:
+  contents: read
+
+jobs:
+  charm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the PostgreSQL interface and test dependencies
+        working-directory: charm
+        env:
+          PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+        run: |
+          sudo snap install charmcraft --classic
+          charmcraft fetch-libs
+          python3 -m venv "$RUNNER_TEMP/charm-env"
+          "$RUNNER_TEMP/charm-env/bin/python" -m pip install -r requirements-dev.txt
+          echo "$RUNNER_TEMP/charm-env/bin" >> "$GITHUB_PATH"
+      - name: Check charm source
+        working-directory: charm
+        run: |
+          ruff check src tests
+          ruff format --check src tests
+          pytest -q tests/test_charm.py
+      - name: Build the release image
+        run: docker build -f relay/Dockerfile -t tether-charm-test:local .
+      - name: Check PostgreSQL over TLS, an outage and restart recovery
+        working-directory: charm
+        env:
+          TETHER_TEST_IMAGE: tether-charm-test:local
+        run: pytest -q tests/test_image.py

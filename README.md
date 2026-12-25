@@ -83,7 +83,7 @@ room's current state as one `%LOR` snapshot (if the room has any), then
 someone joins, leaves or changes presence. Updates are not echoed to their
 sender.
 
-**State** lives in memory. With `DATABASE_URL` set, each room's snapshot is
+**State** lives in memory. With `DATABASE_URL` or `TETHER_DATABASE_FILE` set, each room's snapshot is
 saved to Postgres shortly after changes (debounced) and loaded when the room
 starts again. Rooms compact their document to a snapshot every few minutes
 and stop after an hour without activity.
@@ -140,7 +140,8 @@ The relay reads its settings from the environment:
 |---|---|---|
 | `PORT` | `6420` | |
 | `BIND_IP` | all interfaces | Literal IP to listen on, e.g. `127.0.0.1` for local use |
-| `DATABASE_URL` | none | Postgres for persistence; in memory without it |
+| `DATABASE_URL` | none | Postgres connection URL |
+| `TETHER_DATABASE_FILE` | none | Alternative to `DATABASE_URL` for file-based credentials and verified PostgreSQL TLS |
 | `CORS_ORIGINS` | none | browser origins allowed besides localhost, comma-separated; `https://*.example.com` matches subdomains |
 | `ROOM_MAX_CONNECTIONS` | `8` | |
 | `ROOM_MAX_MESSAGE_SIZE` | `262144` | bytes |
@@ -152,6 +153,9 @@ The relay reads its settings from the environment:
 There is a Dockerfile (build from the repository root:
 `docker build -f relay/Dockerfile .`), a Docker Compose file with an optional
 Postgres, and a Fly.io example. See [`relay/README.md`](relay/README.md).
+
+For private Kubernetes deployments, the [Tether Juju charm](charm/README.md)
+runs one relay with application authentication and a PostgreSQL relation.
 
 > **By default the relay has no authentication.** Anyone who can reach it and
 > knows or guesses a room name can read and write that room. Keep it private.
