@@ -25,8 +25,11 @@ if ip = System.get_env("BIND_IP") do
   end
 end
 
-if database_url = System.get_env("DATABASE_URL") do
-  config :tether_relay, database_url: database_url
+case {System.get_env("DATABASE_URL"), System.get_env("TETHER_DATABASE_FILE")} do
+  {nil, nil} -> :ok
+  {url, nil} -> config :tether_relay, database_url: url
+  {nil, path} when path != "" -> config :tether_relay, database_file: path
+  _ -> raise "Set only one of DATABASE_URL and TETHER_DATABASE_FILE to a nonempty value"
 end
 
 if digest = System.get_env("TETHER_TOKEN_SHA256") do

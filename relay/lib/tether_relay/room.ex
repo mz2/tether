@@ -8,7 +8,7 @@ defmodule TetherRelay.Room do
   - Periodic snapshot compaction
   - Automatic shutdown after idle timeout
   """
-  use GenServer
+  use GenServer, restart: :transient
 
   require Logger
 
@@ -79,10 +79,12 @@ defmodule TetherRelay.Room do
     Process.flag(:trap_exit, true)
 
     config = Protections.config()
-    {:ok, rate_limiter} = RateLimiter.start_link(
-      window_ms: config.rate_limit_window_ms,
-      max_messages: config.rate_limit_max_messages
-    )
+
+    {:ok, rate_limiter} =
+      RateLimiter.start_link(
+        window_ms: config.rate_limit_window_ms,
+        max_messages: config.rate_limit_max_messages
+      )
 
     state = %__MODULE__{
       actor_id: actor_id,
@@ -96,29 +98,34 @@ defmodule TetherRelay.Room do
   def handle_continue(:load, state) do
     now = System.system_time(:millisecond)
 
-    state =
-      case Db.load_room(state.actor_id) do
-        %{doc_snapshot: snapshot, last_activity: la, created_at: ca, save_count: sc}
-        when not is_nil(snapshot) ->
-          doc = LoroNif.new_doc()
+    case Db.load_room(state.actor_id) do
+      {:error, :database_unavailable} ->
+        Logger.error("Postgres unavailable while opening room")
+        {:stop, :shutdown, state}
 
-          case LoroNif.import_update(doc, snapshot) do
-            :ok ->
-              %{state | doc: doc, last_activity: la, created_at: ca, save_count: sc}
+      nil ->
+        start_compaction(%{state | doc: LoroNif.new_doc(), last_activity: now, created_at: now})
 
-            _ ->
-              Logger.error("Failed to restore doc for room #{state.actor_id}, starting fresh")
-              %{state | doc: LoroNif.new_doc(), last_activity: now, created_at: now}
-          end
+      stored ->
+        doc = LoroNif.new_doc()
 
-        %{last_activity: la, created_at: ca, save_count: sc} ->
-          %{state | doc: LoroNif.new_doc(), last_activity: la, created_at: ca, save_count: sc}
+        if is_nil(stored.doc_snapshot) or LoroNif.import_update(doc, stored.doc_snapshot) == :ok do
+          start_compaction(%{
+            state
+            | doc: doc,
+              last_activity: stored.last_activity,
+              created_at: stored.created_at,
+              save_count: stored.save_count
+          })
+        else
+          # Never compact an empty document over a snapshot we could not read.
+          Logger.error("Failed to restore stored room")
+          {:stop, :shutdown, state}
+        end
+    end
+  end
 
-        nil ->
-          %{state | doc: LoroNif.new_doc(), last_activity: now, created_at: now}
-      end
-
-    # Schedule compaction
+  defp start_compaction(state) do
     compaction_ms = Protections.config().compaction_interval_ms
 
     state =
@@ -232,19 +239,7 @@ defmodule TetherRelay.Room do
 
         case LoroNif.import_update(fresh_doc, snapshot) do
           :ok ->
-            save_count = state.save_count + 1
-
-            Db.save_room(
-              state.actor_id,
-              snapshot,
-              state.last_activity,
-              state.created_at,
-              save_count
-            )
-
-            Logger.info("[room] Snapshot compacted (saveCount=#{save_count})")
-
-            %{state | doc: fresh_doc, save_count: save_count, dirty: false}
+            save_snapshot(%{state | doc: fresh_doc}, snapshot)
 
           _ ->
             Logger.error("[room] Snapshot compaction failed")
@@ -291,8 +286,14 @@ defmodule TetherRelay.Room do
 
       {conn, connections} ->
         RateLimiter.remove(state.rate_limiter, conn.client_id)
-        state = %{state | connections: connections, last_activity: System.system_time(:millisecond)}
-        flush_save(state)
+
+        state = %{
+          state
+          | connections: connections,
+            last_activity: System.system_time(:millisecond)
+        }
+
+        state = flush_save(state)
 
         if map_size(connections) > 0 do
           broadcast_participants(state)
@@ -415,20 +416,22 @@ defmodule TetherRelay.Room do
 
   defp persist_snapshot(state) do
     if state.doc do
-      snapshot = LoroNif.export_snapshot(state.doc)
-      save_count = state.save_count + 1
-
-      Db.save_room(
-        state.actor_id,
-        snapshot,
-        state.last_activity,
-        state.created_at,
-        save_count
-      )
-
-      %{state | dirty: false, save_count: save_count}
+      save_snapshot(state, LoroNif.export_snapshot(state.doc))
     else
       %{state | dirty: false}
+    end
+  end
+
+  defp save_snapshot(state, snapshot) do
+    count = state.save_count + 1
+
+    case Db.save_room(state.actor_id, snapshot, state.last_activity, state.created_at, count) do
+      :ok ->
+        %{state | dirty: false, save_count: count}
+
+      :error ->
+        Logger.warning("Postgres snapshot write failed, retrying")
+        schedule_save(state)
     end
   end
 

@@ -20,8 +20,9 @@ defmodule TetherRelay.AuthorizationTest do
     %{key: key}
   end
 
-  test "only health is anonymous", %{key: key} do
+  test "health and readiness are anonymous", %{key: key} do
     assert Router.call(conn(:get, "/health"), []).status == 200
+    assert Router.call(conn(:get, "/ready"), []).status == 200
     body = Jason.encode!(%{name: "room", key: Jason.encode!(["auth-check"])})
     request = conn(:put, "/actors", body)
     assert Router.call(request, []).status == 401

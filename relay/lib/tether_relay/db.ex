@@ -9,60 +9,41 @@ defmodule TetherRelay.Db do
 
   require Logger
 
-  def start_link(database_url) do
-    GenServer.start_link(__MODULE__, database_url, name: __MODULE__)
+  @pool TetherRelay.Db.Pool
+
+  @doc "Whether the relay is configured to persist snapshots."
+  def configured? do
+    Application.get_env(:tether_relay, :database_file) != nil or
+      Application.get_env(:tether_relay, :database_url) not in [nil, ""]
   end
 
-  @doc "Whether Postgres persistence is available."
-  def available? do
-    Process.whereis(__MODULE__) != nil
+  def start_link([]), do: GenServer.start_link(__MODULE__, [], name: __MODULE__)
+
+  @impl true
+  def init([]) do
+    opts =
+      case Application.get_env(:tether_relay, :database_file) do
+        nil -> url_options(Application.fetch_env!(:tether_relay, :database_url))
+        path -> file_options!(path)
+      end
+
+    # Keep credentials out of the supervisor child spec and server state.
+    {:ok, conn} = Postgrex.start_link(opts ++ [name: @pool, pool_size: 10, queue_target: 5_000])
+    ensure_schema(conn)
+    Logger.info("Postgres connection established")
+    {:ok, %{}}
   end
 
-  @doc "Load room state from Postgres. Returns nil if not found."
+  @doc "Check the database independently from the relay's liveness."
+  def ready? do
+    not configured?() or
+      match?({:ok, _}, query("SELECT 1 FROM rooms LIMIT 0", [], 2_000))
+  end
+
+  @doc "Load a stored room. A failed read must never become a new, empty room."
   def load_room(actor_id) do
-    if available?() do
-      GenServer.call(__MODULE__, {:load_room, actor_id})
-    else
-      nil
-    end
-  end
-
-  @doc "Upsert room state to Postgres. Fire-and-forget."
-  def save_room(actor_id, snapshot, last_activity, created_at, save_count) do
-    if available?() do
-      GenServer.cast(__MODULE__, {:save_room, actor_id, snapshot, last_activity, created_at, save_count})
-    end
-  end
-
-  # --- GenServer callbacks ---
-
-  @impl true
-  def init(database_url) do
-    case Postgrex.start_link(
-           hostname: parse_host(database_url),
-           port: parse_port(database_url),
-           username: parse_user(database_url),
-           password: parse_password(database_url),
-           database: parse_database(database_url),
-           pool_size: 10,
-           queue_target: 5_000
-         ) do
-      {:ok, conn} ->
-        ensure_schema(conn)
-        Logger.info("Postgres connection established")
-        {:ok, %{conn: conn}}
-
-      {:error, reason} ->
-        Logger.error("Failed to connect to Postgres: #{inspect(reason)}")
-        :ignore
-    end
-  end
-
-  @impl true
-  def handle_call({:load_room, actor_id}, _from, %{conn: conn} = state) do
-    result =
-      case Postgrex.query(
-             conn,
+    if configured?() do
+      case query(
              "SELECT doc_snapshot, last_activity, created_at, save_count FROM rooms WHERE actor_id = $1",
              [actor_id]
            ) do
@@ -77,34 +58,84 @@ defmodule TetherRelay.Db do
         {:ok, %{rows: []}} ->
           nil
 
-        {:error, reason} ->
-          Logger.error("Failed to load room #{actor_id}: #{inspect(reason)}")
-          nil
+        {:error, _} ->
+          {:error, :database_unavailable}
       end
-
-    {:reply, result, state}
+    end
   end
 
-  @impl true
-  def handle_cast({:save_room, actor_id, snapshot, last_activity, created_at, save_count}, %{conn: conn} = state) do
-    case Postgrex.query(
-           conn,
-           """
-           INSERT INTO rooms (actor_id, doc_snapshot, last_activity, created_at, save_count, updated_at)
-           VALUES ($1, $2, $3, $4, $5, NOW())
-           ON CONFLICT (actor_id) DO UPDATE SET
-             doc_snapshot  = EXCLUDED.doc_snapshot,
-             last_activity = EXCLUDED.last_activity,
-             save_count    = EXCLUDED.save_count,
-             updated_at    = NOW()
-           """,
-           [actor_id, snapshot, last_activity, created_at, save_count]
-         ) do
-      {:ok, _} -> :ok
-      {:error, reason} -> Logger.error("Failed to save room #{actor_id}: #{inspect(reason)}")
+  @doc "Upsert a snapshot and report failures so the room can retry."
+  def save_room(actor_id, snapshot, last_activity, created_at, save_count) do
+    if configured?() do
+      case query(
+             """
+             INSERT INTO rooms (actor_id, doc_snapshot, last_activity, created_at, save_count, updated_at)
+             VALUES ($1, $2, $3, $4, $5, NOW())
+             ON CONFLICT (actor_id) DO UPDATE SET
+               doc_snapshot  = EXCLUDED.doc_snapshot,
+               last_activity = EXCLUDED.last_activity,
+               save_count    = EXCLUDED.save_count,
+               updated_at    = NOW()
+             """,
+             [actor_id, snapshot, last_activity, created_at, save_count]
+           ) do
+        {:ok, _} -> :ok
+        {:error, _} -> :error
+      end
+    else
+      :ok
     end
+  end
 
-    {:noreply, state}
+  defp query(sql, params, timeout \\ 5_000) do
+    Postgrex.query(@pool, sql, params, timeout: timeout)
+  rescue
+    DBConnection.ConnectionError -> {:error, :database_unavailable}
+  catch
+    :exit, _ -> {:error, :database_unavailable}
+  end
+
+  # Relation credentials can contain URL delimiters. Read the structured file
+  # directly instead of round-tripping it through a URI or the environment.
+  @doc false
+  def file_options!(path) do
+    with {:ok, bytes} <- File.read(path),
+         {:ok,
+          %{
+            "host" => host,
+            "port" => port,
+            "username" => user,
+            "password" => password,
+            "database" => db,
+            "tls" => tls
+          } = data} <- Jason.decode(bytes),
+         true <- Enum.all?([host, user, password, db], &(is_binary(&1) and &1 != "")),
+         true <- is_integer(port) and port in 1..65535 and is_boolean(tls) do
+      ssl = if tls, do: tls_options(data["ca"]), else: false
+      [hostname: host, port: port, username: user, password: password, database: db, ssl: ssl]
+    else
+      _ -> raise "Missing or invalid TETHER_DATABASE_FILE"
+    end
+  end
+
+  defp tls_options(nil), do: [verify: :verify_peer, cacerts: :public_key.cacerts_get()]
+
+  defp tls_options(pem) do
+    certificates = for {:Certificate, der, _} <- :public_key.pem_decode(pem), do: der
+    if certificates == [], do: raise("No PostgreSQL CA certificates")
+    [verify: :verify_peer, cacerts: certificates]
+  rescue
+    _ -> raise "Invalid PostgreSQL CA in TETHER_DATABASE_FILE"
+  end
+
+  defp url_options(url) do
+    [
+      hostname: parse_host(url),
+      port: parse_port(url),
+      username: parse_user(url),
+      password: parse_password(url),
+      database: parse_database(url)
+    ]
   end
 
   # --- Schema ---

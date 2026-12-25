@@ -829,3 +829,17 @@ async fn health_identifies_the_relay() {
         serde_json::json!({"server": server, "status": "ok"})
     );
 }
+
+#[tokio::test]
+#[ignore = "needs a running relay"]
+async fn readiness_reports_available_storage() {
+    // The pinned historical relay predates the probe.
+    if std::env::var("TETHER_LEGACY_HEALTH").as_deref() == Ok("1") {
+        return;
+    }
+    let url = format!("{}/ready", server_endpoint().trim_end_matches('/'));
+    assert_eq!(
+        reqwest::get(url).await.unwrap().status(),
+        reqwest::StatusCode::OK
+    );
+}

@@ -22,7 +22,9 @@ defmodule TetherRelay.Router do
 
   # A gateway URL is deterministic and can be used without calling /actors.
   # Authenticate both requests before creating a room or sending any snapshot.
-  defp authorize(%{method: "GET", path_info: ["health"]} = conn, _opts), do: conn
+  defp authorize(%{method: "GET", path_info: [path]} = conn, _opts)
+       when path in ["health", "ready"],
+       do: conn
 
   defp authorize(conn, _opts) do
     case Application.get_env(:tether_relay, :token_sha256) do
@@ -57,6 +59,12 @@ defmodule TetherRelay.Router do
     conn
     |> put_resp_content_type("application/json")
     |> send_resp(200, Jason.encode!(%{"status" => "ok", "server" => server}))
+  end
+
+  get "/ready" do
+    if TetherRelay.Db.ready?(),
+      do: send_resp(conn, 200, "Ready"),
+      else: send_resp(conn, 503, "Unavailable")
   end
 
   # --- Actor resolution ---

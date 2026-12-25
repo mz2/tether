@@ -8,13 +8,15 @@ The Elixir relay synchronizes Loro documents over WebSockets with
 - **Plug + Bandit** — HTTP server and WebSocket handling
 - **GenServer per room** — document state, connections and presence
 - **Rustler NIF** — Loro CRDT operations via Rust FFI
-- **Postgrex** — optional PostgreSQL persistence (graceful degradation to in-memory)
+- **Postgrex** — optional PostgreSQL snapshot persistence
 
 ## HTTP endpoints
 
 1. `PUT /actors` — resolves/creates a room actor, returns `actor_id`
 2. `GET /gateway/{actor_id}/websocket/` — WebSocket upgrade for room collaboration
 3. `GET /health` — returns `{"server":"tether","status":"ok"}` by default
+4. `GET /ready` — returns 200 when the relay can read the configured rooms table
+   or runs in memory, and 503 when configured storage is unavailable
 
 ### Wire Protocol
 
@@ -51,7 +53,7 @@ startup. When the setting is absent the relay preserves anonymous access for
 existing clients.
 
 The client sends `Authorization: Bearer <token>` on both `PUT /actors` and the
-WebSocket upgrade. Only the health check needs no credential. Use HTTPS and
+WebSocket upgrade. Both probes accept anonymous requests. Use HTTPS and
 WSS with a trusted TLS terminator and isolate the backend from other networks.
 The credential grants all operations across the entire relay. Use separate
 instances and databases for separate trust boundaries. Restart with a new
@@ -78,6 +80,7 @@ alone never proves authorisation.
 | `TETHER_LEGACY_HEALTH` | unset | Set to `1` before upgrading a relay whose clients require the previous health marker. |
 | `TETHER_TOKEN_SHA256` | unset | Optional application credential digest |
 | `DATABASE_URL` | _(none)_ | PostgreSQL connection URL |
+| `TETHER_DATABASE_FILE` | _(none)_ | Path to PostgreSQL credentials, mutually exclusive with `DATABASE_URL` |
 | `ROOM_MAX_CONNECTIONS` | `8` | Max WebSocket connections per room |
 | `ROOM_MAX_MESSAGE_SIZE` | `262144` | Max message size (bytes) |
 | `ROOM_RATE_LIMIT_WINDOW_MS` | `1000` | Rate limit sliding window |
@@ -85,6 +88,18 @@ alone never proves authorisation.
 | `ROOM_TTL_MS` | `3600000` | Room TTL from last activity (ms) |
 | `ROOM_COMPACTION_INTERVAL_MS` | `300000` | Snapshot compaction interval (ms) |
 | `CORS_ORIGINS` | _(none)_ | Browser origins allowed besides localhost, comma-separated; `https://*.example.com` matches subdomains |
+
+## PostgreSQL and Kubernetes
+
+The [Juju charm](../charm/README.md) writes a private JSON file with string
+fields `host`, `database`, `username`, `password`, an integer `port`, a boolean
+`tls` and an optional PEM string `ca`. With TLS enabled, the relay verifies
+the server using this CA or the system trust store. The relay reads the file
+at startup. It needs permission to create the `rooms` table.
+
+With persistence configured, a failed read prevents the room from opening.
+Open rooms retry failed saves. Updates still in memory can be lost if the
+process exits before a successful save. Presence is always ephemeral.
 
 ## Deployment (Fly.io)
 

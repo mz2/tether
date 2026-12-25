@@ -11,9 +11,10 @@ defmodule TetherRelay.Application do
 
     children =
       [
+        # Stop rooms and flush pending snapshots before stopping the database.
+        maybe_db_child(),
         {Registry, keys: :unique, name: TetherRelay.RoomRegistry},
         {DynamicSupervisor, name: TetherRelay.RoomSupervisor, strategy: :one_for_one},
-        maybe_db_child(),
         {Bandit, plug: TetherRelay.Router, ip: ip, port: port, scheme: :http}
       ]
       |> List.flatten()
@@ -26,14 +27,11 @@ defmodule TetherRelay.Application do
   end
 
   defp maybe_db_child do
-    case Application.get_env(:tether_relay, :database_url) do
-      url when is_binary(url) and url != "" ->
-        Logger.info("Postgres configured — persistence enabled")
-        [{TetherRelay.Db, url}]
-
-      _ ->
-        Logger.warning("DATABASE_URL not set — running without persistence (in-memory only)")
-        []
+    if TetherRelay.Db.configured?() do
+      [{TetherRelay.Db, []}]
+    else
+      Logger.warning("Postgres not configured — running without persistence (in-memory only)")
+      []
     end
   end
 end
