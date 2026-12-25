@@ -37,7 +37,7 @@ echo "== old client ($old_ref) -> new relay"
 (cd "$old" && TETHER_RELAY_URL=http://127.0.0.1:6420 \
   cargo test -q -p tether-compat-tests -- --ignored --test-threads=1)
 echo "== new client -> old relay ($old_ref)"
-(cd "$new" && TETHER_RELAY_URL=http://127.0.0.1:6421 \
+(cd "$new" && TETHER_LEGACY_HEALTH=1 TETHER_RELAY_URL=http://127.0.0.1:6421 \
   cargo test -q -p tether-compat-tests -- --ignored --test-threads=1)
 echo "== tether command -> old relay ($old_ref)"
 (cd "$new" && TETHER_RELAY_URL=http://127.0.0.1:6421 \
