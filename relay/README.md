@@ -34,9 +34,11 @@ mix test
 
 ## Running
 
+The relay has no authentication. Limit access to a trusted network or use an authenticating proxy.
+
 ```bash
 # In-memory (no persistence)
-mix run --no-halt
+BIND_IP=127.0.0.1 mix run --no-halt
 
 # With Postgres
 DATABASE_URL=postgresql://user:pass@localhost:5432/tether_relay mix run --no-halt
@@ -46,6 +48,7 @@ DATABASE_URL=postgresql://user:pass@localhost:5432/tether_relay mix run --no-hal
 
 | Variable | Default | Description |
 |---|---|---|
+| `BIND_IP` | All interfaces | Literal IPv4 or IPv6 listen address. Invalid values stop startup. |
 | `PORT` | `6420` | Server port |
 | `DATABASE_URL` | _(none)_ | PostgreSQL connection URL |
 | `ROOM_MAX_CONNECTIONS` | `8` | Max WebSocket connections per room |

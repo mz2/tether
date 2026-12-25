@@ -18,6 +18,8 @@
 //!
 //! The relay is `--relay` or `TETHER_RELAY_URL` (default http://127.0.0.1:6420).
 
+use std::io::BufRead;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -26,6 +28,8 @@ use futures_util::StreamExt;
 use loro::{ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
 use tether_client::transport::native::NativeTransport;
 use tether_client::transport::{Transport, TransportMessage};
+use tether_client::{RoomEvent, SyncClient};
+use tokio::sync::{mpsc, RwLock};
 
 #[derive(Parser)]
 #[command(name = "tether", version, about = "Read and write a tether-relay room")]
@@ -53,8 +57,11 @@ enum Command {
     Put {
         room: String,
         path: String,
+        /// JSON literal, or - to read JSON from standard input.
         json: String,
     },
+    /// Replace PATH with each JSON line from stdin on one connection.
+    Stream { room: String, path: String },
     /// Remove PATH.
     Delete { room: String, path: String },
     /// Print the value at PATH (or the whole document) now and after every change, as JSON lines.
@@ -199,16 +206,23 @@ fn child_map(map: &LoroMap, key: &str) -> Result<LoroMap> {
 fn write(map: &LoroMap, key: &str, value: &serde_json::Value) -> Result<()> {
     match value {
         serde_json::Value::Object(fields) => {
-            // Replaces the object: its old fields go, the given ones are set.
+            // Publishers replace a host repeatedly. Leave unchanged fields alone
+            // so a heartbeat doesn't add every session to the history again.
             let child = child_map(map, key)?;
-            child.clear()?;
+            for old in child.keys().collect::<Vec<_>>() {
+                if !fields.contains_key(old.as_str()) {
+                    child.delete(old.as_str())?;
+                }
+            }
             for (k, v) in fields {
                 write(&child, k, v)?;
             }
         }
         other => {
             let v: LoroValue = serde_json::from_value(other.clone())?;
-            map.insert(key, v)?;
+            if !matches!(map.get(key), Some(ValueOrContainer::Value(old)) if old == v) {
+                map.insert(key, v)?;
+            }
         }
     }
     Ok(())
@@ -228,6 +242,54 @@ async fn send_change(room: &mut Room, before: &loro::VersionVector) -> Result<()
     Ok(())
 }
 
+/// Keep reading the relay while stdin is idle. A blocking stdin read on a
+/// Tokio worker would prevent shutdown when the relay disconnects.
+async fn stream(relay: &str, room: &str, path: &str, timeout: Duration) -> Result<()> {
+    let parts = split_entry(path)?;
+    let handle = tokio::time::timeout(timeout, async {
+        let url = tether_client::resolve_gateway_url(relay, room).await?;
+        let mut client = SyncClient::<NativeTransport>::new(&url);
+        client.connect().await?;
+        client
+            .join_room(room, Arc::new(RwLock::new(LoroDoc::new())))
+            .await
+    })
+    .await
+    .context("timed out joining room")??;
+    let (tx, mut lines) = mpsc::channel(1);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            if tx.blocking_send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut n = 0u64;
+    loop {
+        tokio::select! {
+            line = lines.recv() => {
+                let Some(line) = line else { break };
+                let value = serde_json::from_str(&line?).context("expected one JSON value per line")?;
+                {
+                    let doc = handle.doc().write().await;
+                    let (map, key) = parent_map(&doc, &parts)?;
+                    write(&map, key, &value)?;
+                }
+                handle.sync_local_changes().await?;
+                n += 1;
+                println!("{}", serde_json::json!({"sent": n}));
+            }
+            event = handle.recv_event() => match event {
+                Some(RoomEvent::Error(e)) => return Err(e.into()),
+                Some(RoomEvent::Disconnected) | None => bail!("the relay closed the connection"),
+                _ => {}
+            }
+        }
+    }
+    handle.leave().await?;
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -243,8 +305,12 @@ async fn main() -> Result<()> {
             }
         }
         Command::Put { room, path, json } => {
-            let value: serde_json::Value =
-                serde_json::from_str(&json).context("the value is not JSON")?;
+            let value: serde_json::Value = if json == "-" {
+                serde_json::from_reader(std::io::stdin().lock())
+            } else {
+                serde_json::from_str(&json)
+            }
+            .context("the value is not JSON")?;
             let parts = split_entry(&path)?;
             let mut r = join(&cli.relay, &room, timeout).await?;
             let before = r.doc.oplog_vv();
@@ -252,6 +318,7 @@ async fn main() -> Result<()> {
             write(&map, key, &value)?;
             send_change(&mut r, &before).await?;
         }
+        Command::Stream { room, path } => stream(&cli.relay, &room, &path, timeout).await?,
         Command::Delete { room, path } => {
             let parts = split_entry(&path)?;
             let mut r = join(&cli.relay, &room, timeout).await?;

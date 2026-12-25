@@ -119,7 +119,7 @@ impl PresenceManager {
         }
 
         // Add remote participants
-        for (_, participant) in self.participants.read().await.iter() {
+        for participant in self.participants.read().await.values() {
             result.push(participant.clone());
         }
 

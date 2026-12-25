@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Install only the client and the agent skill. Relay and room selection stay
+# with the operator so installation cannot turn on sharing.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+prefix="${PREFIX:-$HOME/.local}"
+skill="${SKILLS_DIR:-$HOME/.agents/skills}/tether"
+source_file="$root/skills/tether/SKILL.md"
+if [[ -e "$skill/SKILL.md" ]] && ! cmp -s "$source_file" "$skill/SKILL.md"; then
+  echo "Existing skill differs at $skill/SKILL.md. Choose another SKILLS_DIR or move the existing copy." >&2
+  exit 1
+fi
+cargo install --locked --path "$root/client" --features cli --root "$prefix"
+mkdir -p "$skill"
+if [[ ! -e "$skill/SKILL.md" ]]; then
+  install -m644 "$source_file" "$skill/SKILL.md"
+fi
+printf 'Installed %s/bin/tether and %s/SKILL.md\n' "$prefix" "$skill"

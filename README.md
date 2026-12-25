@@ -26,7 +26,7 @@ Start a relay (needs Elixir and a Rust toolchain):
 ```sh
 cd relay
 mix deps.get
-mix run --no-halt                 # http://localhost:6420, rooms in memory
+BIND_IP=127.0.0.1 mix run --no-halt   # http://localhost:6420, rooms in memory
 ```
 
 Read and write a room with the `tether` command:
@@ -142,6 +142,7 @@ The relay reads its settings from the environment:
 | Variable | Default | |
 |---|---|---|
 | `PORT` | `6420` | |
+| `BIND_IP` | all interfaces | Literal IP to listen on, e.g. `127.0.0.1` for local use |
 | `DATABASE_URL` | none | Postgres for persistence; in memory without it |
 | `CORS_ORIGINS` | none | browser origins allowed besides localhost, comma-separated; `https://*.example.com` matches subdomains |
 | `ROOM_MAX_CONNECTIONS` | `8` | |
@@ -172,8 +173,17 @@ agent's skills folder (for Claude Code, `~/.claude/skills/tether/`), and set
 Agents only ever put summaries in a room: never secrets, tokens or terminal
 output.
 
-Where this work stands and what is next:
-[docs/handover-agent-integration.md](docs/handover-agent-integration.md).
+Run `scripts/install-agent` to install the command under `~/.local/bin`
+and the skill under `~/.agents/skills`. Override `PREFIX` or `SKILLS_DIR`
+for another destination. This leaves relay and room selection to you.
+
+Publishers can pipe one JSON value to `tether put ROOM PATH -` or a series
+of newline-delimited values to `tether stream ROOM PATH`. The latter keeps
+one connection open, replacing that entry and reporting a JSON count after
+each send. The relay sends no acknowledgement.
+
+The [agent integration guide](docs/handover-agent-integration.md) covers
+private access, optional Herdr publishing, work maps and data ownership.
 
 ## Development
 

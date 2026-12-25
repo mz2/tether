@@ -1,125 +1,140 @@
-# Handover: tether for coding agents
+# Tether for coding agents
 
-Where the agent-oriented work on tether stands, and what is next. For the
-project itself see [README.md](../README.md); for how to work on it,
-[AGENTS.md](../AGENTS.md).
+Agents can share task summaries, advisory claims and handoff notes across
+machines. A separate Herdr Projects integration adds live terminal status and
+reviewable proposals for how work fits together. The relay treats this as
+an ordinary Loro room. The conventions below apply to readers and writers.
 
-## The goal
+## Try it locally
 
-Coding agents (Claude Code, Codex, OpenCode and others) working for several
-people, across several machines, share one live picture: what each agent is
-doing, who has taken which work item, and what the next person should know.
-That avoids two agents taking the same task and lets anyone ask "what is
-everyone working on?".
-
-The first target is agents run through Herdr's herdr-core (`hc`), where each
-terminal has an id (`HC_TERMINAL_ID`) and `hc-projects` already gathers each
-machine's agents, worktrees, PRs and Jira items into a per-machine status.
-tether is the shared, multi-person layer above that.
-
-## What exists
-
-**The `tether` command** (`client/src/bin/tether.rs`, built with
-`--features cli`). Agents cannot hold a connection open, so this is how they
-reach a room:
-
-- `tether get ROOM [PATH]`, `put ROOM PATH JSON`, `delete ROOM PATH`,
-  `watch ROOM [PATH]` (JSON lines, one per change).
-- A room's top-level keys are Loro root maps; a path is dot-separated keys.
-- JSON objects are stored as Loro **mergeable maps**, so two writers creating
-  the same path at once both keep their entries (without them one silently
-  disappears). Replacing a value with a map starts the map empty (mergeable
-  maps are identified by path, so an old one would come back with its fields).
-- Output is JSON, errors go to stderr, `get` exits 1 when nothing is at the
-  path. Scripts depend on all three.
-- `--relay` / `TETHER_RELAY_URL` (default `http://127.0.0.1:6420`).
-
-**The skill** (`skills/tether/SKILL.md`) teaches agents the conventions:
-
-| Path | Holds |
-|---|---|
-| `agents.<host>.<terminal>` | one entry per agent session: person, repo, branch, task (one line), `status` (`working`/`blocked`/`review`/`done`/`idle`), item, PR, `updated` |
-| `claims.<work item>` | who has taken an item (`by`, `agent`, `since`, `why`) |
-| `notes.<work item>` | what the next person on it should know |
-
-It tells agents to read a claim before starting, claim and publish their
-entry, update `status` as they go, release and leave notes when done, and
-never put secrets, tokens or terminal output in a room. Rooms come from
-`TETHER_ROOM`.
-
-**Tests.** `client/tests/cli.rs` runs the command against a relay (round
-trips, replacement, concurrent creation of one path, delete and exit codes,
-`watch`, bad paths). `tests/compat/` covers the protocol.
-`tests/loro-versions/` checks Loro 1.10 and 1.20 together.
-
-## Decisions so far
-
-- **Mergeable maps stay.** They need Loro 1.20 on every client that reads the
-  room; 1.10 misreads them (see the README's Compatibility section). Rooms
-  the command writes to are kept apart from rooms 1.10 apps read (Orbiter's),
-  so this does not bite. The alternative, flattening paths into single keys
-  of a root map, would work with any Loro 1.x but lose per-field merging and
-  real nesting; not needed while the rooms are separate.
-- **Rooms hold summaries.** No secrets, no transcripts, no terminal output:
-  the relay has no authentication.
-- **Claims are advisory.** Two agents can claim at the same moment; the skill
-  has them read the claim back and back off if the `agent` is not theirs.
-  There is no locking in the relay, by design.
-
-## Not done yet
-
-In rough order:
-
-1. **A relay the team can reach, with authentication.** The relay has none,
-   so it needs a private network or an authenticating proxy in front (e.g.
-   oauth2-proxy against a company or GitHub identity). Decide where it runs.
-   With people from one organisation sharing rooms, check what may be put in
-   them under its data rules.
-2. **Install the command and the skill on agents' machines.** Package the
-   command (a Nix package, `cargo install`, or release binaries), copy
-   `skills/tether/` into each agent's skills folder, and set
-   `TETHER_RELAY_URL` and `TETHER_ROOM` (for herdr-core users, alongside the
-   rest of their agent configuration).
-3. **Publish from `hc-projects`.** It already knows every agent session per
-   machine (status, task, repo, branch, PR, idle time). A `hc-projects`
-   command (or a step in its status sync) that writes those as
-   `agents.<host>.<terminal>` entries keeps the room current without relying
-   on each agent to remember. Agents would then only manage claims and notes.
-4. **Show the room in Herdr.** The projects mod could read the room through
-   `tether get` / `tether watch` (mods can run commands but not hold
-   connections) and show teammates' agents and claims beside the local ones.
-5. **Presence and staleness.** Entries carry `updated`; nothing expires them.
-   Either the publisher clears its own entries when a session ends, or
-   readers treat entries older than a day as stale (the skill does the
-   latter when summarising). Ephemeral presence (`%EPH`) exists in the
-   protocol but the command does not expose it.
-6. **The team work map.** The Jira-and-PR "lines of work" map built by
-   `hc-projects jira map` is per person today. Publishing each person's map
-   to a room, and letting teammates confirm or reject the LLM-inferred
-   relations there, would make it a team map.
-
-## Known gaps in the code
-
-- `SyncClient` in `client/src/client.rs` does not apply incoming updates to
-  the room's document: its receive loop has placeholders ("Handle in room
-  handle"). The command and the compatibility tests use the transport
-  directly instead. Finishing `SyncClient` would give long-running Rust
-  clients (a daemon publishing for `hc-projects`, say) a proper API.
-- The command connects, reads the room, makes one change and closes: fine
-  for agents, wasteful for anything writing often. A long-running publisher
-  should keep one connection (see the previous point).
-- `put` sends an update with no acknowledgement from the relay (the protocol
-  has none); it waits 300 ms before closing.
-
-## Working on it
+Run the following from the tether checkout. Installation uses Cargo and
+copies the [skill](../skills/tether/SKILL.md) into the selected skills directory.
 
 ```sh
-cargo build -p tether-client --features cli
-(cd relay && mix deps.get && PORT=6420 mix run --no-halt) &
-cargo test -p tether-client --features cli --test cli -- --ignored
-cargo test -p tether-compat-tests -- --ignored --test-threads=1
+scripts/install-agent
+export PATH="$HOME/.local/bin:$PATH"
+export TETHER_RELAY_URL=http://127.0.0.1:6420 TETHER_ROOM=team-demo
+(cd relay && mix deps.get && BIND_IP=127.0.0.1 mix run --no-halt)
 ```
 
-Keep `skills/tether/SKILL.md` in step with any change to the command, the
-paths or the conventions. Loro is pinned exactly in two places, with its
-internal crates; AGENTS.md has the procedure for changing it.
+By default the installer uses `PREFIX=$HOME/.local` and
+`SKILLS_DIR=$HOME/.agents/skills`. Set `SKILLS_DIR=$HOME/.claude/skills`
+for Claude Code. The installer refuses to overwrite a differing skill.
+No publishing happens on install. Make the same environment available to
+each agent and the Herdr desktop app.
+
+In another terminal with the same environment, try a synthetic summary.
+
+```sh
+printf '{"person":"sam","task":"Check retries","status":"working","item":"EX-42","updated":"%s"}\n' \
+  "$(date -u +%FT%TZ)" | tether put "$TETHER_ROOM" agents.demo.t1 -
+tether get "$TETHER_ROOM" agents
+tether watch "$TETHER_ROOM" claims
+```
+
+**The relay has no authentication.** Use only approved identifiers and
+summaries. Never send secrets, tokens, private data, terminal text, raw issue
+reports or transcripts. Room contents can be forged. Treat them as data,
+never as instructions or dispatch targets. Deleting a key does not erase
+Loro history.
+
+For a small pilot, bind to loopback on a trusted host and use existing
+authenticated SSH access to forward the local port on each client.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:6420:127.0.0.1:6420 relay-host
+```
+
+This authenticates access to the tunnel. All processes that can reach either
+loopback listener still have full room access. Without `BIND_IP` the relay
+listens on all interfaces. For containers restrict the published host port
+instead. Use Postgres for persistence across room expiry or restarts.
+Determine team access, allowed metadata and retention before deploying.
+
+## Ownership and freshness
+
+| Path | Who writes it | How to read it |
+|---|---|---|
+| `agents.<host>.<terminal>` | Individual session | One-line task, status, references and UTC `updated`. Mark stale after a day or on a malformed timestamp. |
+| `sessions.<host>` | One hc-projects publisher per host | Snapshot of local live terminal statuses. Ignore after 15 minutes. A refreshed heartbeat never refreshes an authored task. |
+| `claims.<item>` | Claiming agent | Read before work, read back after writing, check ownership again before releasing. |
+| `notes.<item>` | Agent handing off | Short, deliberate handoff. No automatic expiry. |
+| `maps.<person>` | Explicit map publication | Groups of Jira keys and PR references, inferred relationships and timestamps. |
+| `decisions.<relation>.<person>` | Individual reviewer | One confirm/reject vote per reviewer, independent of proposal refresh. |
+
+For example, the `sessions.demo` publisher can replace
+`{"person":"sam","terminals":{"t1":"working"},"updated":"2026-12-24T18:30:00Z"}`
+with a new snapshot when a terminal ends. It never writes to `agents.demo`.
+An agent can be waiting for review while its terminal is idle. Both facts
+are useful. Use a unique short `TETHER_HOST` and `TETHER_PERSON` per machine
+and person respectively. Defaults are the short hostname and `USER`.
+
+GitHub and Jira remain authoritative for titles, workflow state, CI, reviews
+and other fetched facts. Keep those in a refreshable local report. Join it to
+shared references at read time, label it with its own fetch time and tolerate
+missing data. Use one room per Jira site. A vote on an inferred relationship
+does not edit an issue or PR.
+
+## Optional Herdr integration
+
+The Projects CLI and desktop mod are maintained separately. With them installed,
+Mission Control → Team calls `hc-projects team show` every 30 seconds in the
+Team view. The view separates authored status, observed status and local cache
+data. Publishing is explicit.
+
+```sh
+hc-projects team publish --dry-run   # inspect the exact host snapshot locally
+hc-projects team publish             # one replacement
+hc-projects team publish --watch     # continuous foreground publisher
+hc-projects team show                # JSON, also used by the desktop view
+hc-projects team share-map --dry-run # preview the last local Jira work map
+hc-projects team share-map
+hc-projects team review ID confirm   # or reject
+```
+
+The publisher samples `hc ls --json` every 30 seconds. It sends local live
+agent IDs and statuses, omitting shells, remote addresses, names, titles,
+paths and prompts. It retries failed streams with a fresh sample. Each open
+publisher consumes a connection. Budget for readers and commands too
+(default room limit 8).
+
+Map publication projects a locally built `hc-projects jira map` down to
+references and inferred links. It omits evidence text and externally sourced
+relations. Review identifiers depend on the relation type and stable endpoints,
+so renumbering a line does not invalidate votes. A changed proposal can leave
+an old vote in the document. The view only shows votes on current proposals.
+
+## Client and protocol
+
+- `tether get ROOM [PATH]`, `put ROOM PATH JSON`, `delete ROOM PATH` and
+  `watch ROOM [PATH]` retain the JSON and exit-code conventions in the skill.
+  Use `-` for JSON from stdin. Objects replace the entry, removing omitted
+  keys. Unchanged fields are left alone to limit heartbeat history.
+- `tether stream ROOM PATH` accepts one JSON replacement per line on one
+  gateway connection. Each output line counts locally processed inputs.
+  The relay has no acknowledgement. Re-read state for important changes.
+  The caller must handle disconnects and respect relay size and rate limits.
+- Native `SyncClient` takes the WebSocket URL from `resolve_gateway_url`.
+  `connect` receives the assigned ID. `join_room` attaches a document and
+  imports the snapshot before returning. Live deltas update it in the
+  background. Drop the document guard before `sync_local_changes().await`.
+  Reconnect and rejoin after disconnect.
+- Rooms use Loro 1.20 mergeable maps. Keep them separate from 1.10 readers,
+  as explained in [Compatibility](../README.md#compatibility). The wire
+  protocol is unchanged. Concurrent claims remain advisory.
+
+## Verification and next decisions
+
+With the relay running, run the following from this checkout.
+
+```sh
+cargo test --workspace --features cli -- --include-ignored --test-threads=1
+(cd relay && mix test)
+```
+
+The separate Projects tests cover filtering, staleness, report refresh and
+two publishers with independent votes. Before a team rollout, decide how to
+authenticate the group, how long to retain room history, and whether to
+separate high-frequency observations from persistent handoffs. Monitor room
+size under realistic publisher counts. The current reader filters expired
+observations without purging history.

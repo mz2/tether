@@ -15,13 +15,16 @@
 //!
 //! ## Example
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! # #[cfg(feature = "native")]
+//! # async fn example() -> Result<(), tether_client::SyncError> {
 //! use loro::LoroDoc;
-//! use tether_client::{SyncClient, Presence, RoomEvent};
+//! use tether_client::{resolve_gateway_url, NativeTransport, SyncClient, Presence};
 //! use std::sync::Arc;
 //! use tokio::sync::RwLock;
 //!
-//! let mut client = SyncClient::new("ws://localhost:9000/ws");
+//! let url = resolve_gateway_url("http://127.0.0.1:6420", "my-room").await?;
+//! let mut client = SyncClient::<NativeTransport>::new(&url);
 //! client.connect().await?;
 //!
 //! let doc = Arc::new(RwLock::new(LoroDoc::new()));
@@ -30,7 +33,9 @@
 //! room.update_presence(Presence {
 //!     avatar_hue: 180.0,
 //!     avatar_shape: 2,
-//! });
+//! }).await?;
+//! # Ok(())
+//! # }
 //! ```
 
 pub mod actor_resolution;

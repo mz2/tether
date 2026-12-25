@@ -138,3 +138,61 @@ fn bad_paths_are_refused_without_a_relay() {
     let out = tether(&["put", "r", "a..b", "1"]);
     assert!(!out.status.success());
 }
+
+#[test]
+#[ignore = "needs a running relay"]
+fn stdin_snapshot_prunes_only_its_host() {
+    use std::io::Write;
+    let r = room("publisher");
+    put(
+        &r,
+        "sessions.one",
+        json!({"t1": {"status":"idle"}, "t2": {}}),
+    );
+    put(&r, "sessions.two.t1", json!({"status":"working"}));
+    put(&r, "agents.one.t2", json!({"task":"keep"}));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["--relay", &relay(), "put", &r, "sessions.one", "-"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"t1":{"status":"idle"}}"#)
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(
+        get(&r, "sessions"),
+        Some(json!({
+            "one":{"t1":{"status":"idle"}}, "two":{"t1":{"status":"working"}}
+        }))
+    );
+    assert_eq!(get(&r, "agents.one.t2.task"), Some(json!("keep")));
+}
+
+#[test]
+#[ignore = "needs a running relay"]
+fn stream_replaces_one_path_and_preserves_remote_changes() {
+    use std::io::{BufRead, BufReader, Write};
+    let r = room("stream");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["--relay", &relay(), "stream", &r, "sessions.one"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    writeln!(input, "{}", json!({"t1": "working"})).unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), r#"{"sent":1}"#);
+    put(&r, "agents.two.t2", json!({"task":"keep"}));
+    assert_eq!(get(&r, "sessions.one.t1"), Some(json!("working")));
+    writeln!(input, "{}", json!({"t3": "idle"})).unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), r#"{"sent":2}"#);
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(get(&r, "sessions.one"), Some(json!({"t3":"idle"})));
+    assert_eq!(get(&r, "agents.two.t2.task"), Some(json!("keep")));
+}

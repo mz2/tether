@@ -1,363 +1,361 @@
-//! Sync client for connecting to a tether-relay.
-//!
-//! Provides the main API for synchronizing Loro documents.
+//! Native, long-lived connections to a resolved tether gateway.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::StreamExt;
-use loro::{ExportMode, LoroDoc};
-use tokio::sync::{mpsc, RwLock};
-use tracing::{debug, error, info};
+use loro::{ExportMode, LoroDoc, VersionVector};
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, watch, Mutex, RwLock};
 
-use crate::error::SyncError;
-use crate::transport::{Transport, TransportMessage};
-use crate::{Participant, Presence, RoomEvent};
+use crate::{Participant, Presence, RoomEvent, SyncError, Transport, TransportMessage};
 
-/// Loro Protocol message prefixes.
-const LORO_PREFIX: &[u8] = b"%LOR";
-const EPHEMERAL_PREFIX: &[u8] = b"%EPH";
+const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Sync client for connecting to a tether-relay.
+/// One connection per gateway. Resolve the room with [`crate::resolve_gateway_url`] first.
 pub struct SyncClient<T: Transport> {
     url: String,
-    transport: Option<Arc<RwLock<T>>>,
-    connection_id: AtomicU64,
-    connected: AtomicBool,
-    /// Channel to send events to the event loop
-    event_tx: Option<mpsc::UnboundedSender<ClientEvent>>,
+    connection: Option<Arc<Connection<T>>>,
+    receiver: Option<T::Receiver>,
 }
 
-impl<T: Transport + 'static> std::fmt::Debug for SyncClient<T> {
+struct Connection<T> {
+    id: u64,
+    transport: Mutex<T>,
+    connected: watch::Sender<bool>,
+}
+
+impl<T: Transport> Connection<T> {
+    async fn send(&self, prefix: &[u8], payload: &[u8]) -> Result<(), SyncError> {
+        let mut transport = self.transport.lock().await;
+        if !*self.connected.borrow() {
+            return Err(SyncError::NotConnected);
+        }
+        let result = transport.send_binary([prefix, payload].concat()).await;
+        if result.is_err() {
+            self.connected.send_replace(false);
+        }
+        result
+    }
+
+    async fn close(&self) -> Result<(), SyncError> {
+        if self.connected.send_replace(false) {
+            self.transport.lock().await.close().await?;
+        }
+        Ok(())
+    }
+}
+
+impl<T: Transport> std::fmt::Debug for SyncClient<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SyncClient")
             .field("url", &self.url)
-            .field("connected", &self.connected.load(Ordering::SeqCst))
-            .field("connection_id", &self.connection_id.load(Ordering::SeqCst))
             .finish()
     }
 }
 
-/// Internal client events.
-enum ClientEvent {
-    /// Send a Loro update to the server.
-    SendLoroUpdate(Vec<u8>),
-    /// Send an ephemeral message.
-    SendEphemeral(String),
-    /// Disconnect from the server.
-    Disconnect,
+fn ephemeral(message: &TransportMessage) -> Option<Value> {
+    let bytes = match message {
+        TransportMessage::Binary(bytes) => bytes.as_slice(),
+        TransportMessage::Text(text) => text.as_bytes(),
+    };
+    serde_json::from_slice(bytes.strip_prefix(b"%EPH")?).ok()
 }
 
 impl<T: Transport + 'static> SyncClient<T> {
-    /// Create a new sync client.
-    ///
-    /// # Arguments
-    ///
-    /// * `url` - The WebSocket URL of the sync server (e.g., "ws://localhost:9000/ws")
+    /// Create a client for an already resolved WebSocket gateway URL.
     pub fn new(url: &str) -> Self {
         Self {
-            url: url.to_string(),
-            transport: None,
-            connection_id: AtomicU64::new(0),
-            connected: AtomicBool::new(false),
-            event_tx: None,
+            url: url.into(),
+            connection: None,
+            receiver: None,
         }
     }
 
-    /// Connect to the sync server.
+    /// Wait for the relay's joined message. Keep the stream intact until a
+    /// document is attached, even if the snapshot arrives immediately.
     pub async fn connect(&mut self) -> Result<(), SyncError> {
-        if self.connected.load(Ordering::SeqCst) {
+        if self.is_connected() {
             return Ok(());
         }
-
-        info!(url = %self.url, "Connecting to sync server");
-
-        let (transport, receiver) = T::connect(&self.url).await?;
-        let transport = Arc::new(RwLock::new(transport));
-
-        // Create event channel
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-
-        self.transport = Some(transport.clone());
-        self.event_tx = Some(event_tx);
-        self.connected.store(true, Ordering::SeqCst);
-
-        // Generate a connection ID (server will assign a real one)
-        let conn_id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        self.connection_id.store(conn_id, Ordering::SeqCst);
-
-        // Start the event loop in a background task
-        let connected = Arc::new(AtomicBool::new(true));
-        tokio::spawn(Self::event_loop(transport, receiver, event_rx, connected));
-
-        info!("Connected to sync server");
+        let (transport, mut receiver) = T::connect(&self.url).await?;
+        let msg = tokio::time::timeout(JOIN_TIMEOUT, receiver.next())
+            .await
+            .map_err(|_| SyncError::ConnectionFailed("timed out waiting for joined".into()))?
+            .ok_or(SyncError::NotConnected)??;
+        let reply = ephemeral(&msg);
+        if let Some(error) = reply.as_ref().filter(|v| v["type"] == "error") {
+            return Err(match error["code"].as_str() {
+                Some("room_full") => SyncError::RoomFull,
+                Some("room_expired") => SyncError::ConnectionFailed("room expired".into()),
+                _ => SyncError::ServerError("could not join room".into()),
+            });
+        }
+        let id = reply
+            .filter(|v| v["type"] == "joined")
+            .and_then(|v| v["actor_id"].as_u64())
+            .ok_or_else(|| SyncError::ProtocolError("expected joined with actor_id".into()))?;
+        self.connection = Some(Arc::new(Connection {
+            id,
+            transport: Mutex::new(transport),
+            connected: watch::channel(true).0,
+        }));
+        self.receiver = Some(receiver);
         Ok(())
     }
 
-    /// Disconnect from the sync server.
+    /// Disconnect the current room and invalidate its handle.
     pub async fn disconnect(&mut self) -> Result<(), SyncError> {
-        if !self.connected.load(Ordering::SeqCst) {
-            return Ok(());
+        self.receiver = None;
+        if let Some(conn) = self.connection.take() {
+            conn.close().await?;
         }
-
-        info!("Disconnecting from sync server");
-
-        if let Some(tx) = &self.event_tx {
-            let _ = tx.send(ClientEvent::Disconnect);
-        }
-
-        if let Some(transport) = &self.transport {
-            transport.write().await.close().await?;
-        }
-
-        self.transport = None;
-        self.event_tx = None;
-        self.connected.store(false, Ordering::SeqCst);
-
-        info!("Disconnected from sync server");
         Ok(())
     }
 
-    /// Check if the client is connected.
+    /// Whether this connection is open.
     pub fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::SeqCst)
+        self.connection
+            .as_ref()
+            .is_some_and(|c| *c.connected.borrow())
     }
 
-    /// Get the connection ID.
+    /// The relay-assigned connection ID, or zero before connecting.
     pub fn connection_id(&self) -> u64 {
-        self.connection_id.load(Ordering::SeqCst)
+        self.connection.as_ref().map_or(0, |c| c.id)
     }
 
-    /// Join a collaboration room.
-    ///
-    /// Sends a room join message to the server and returns a `RoomHandle`
-    /// for interacting with the room.
-    ///
-    /// # Arguments
-    ///
-    /// * `room_id` - The room identifier
-    /// * `doc` - The Loro document to synchronize
-    ///
-    /// # Returns
-    ///
-    /// A `RoomHandle` for interacting with the room.
+    /// Attach the document and wait for the initial snapshot and participant list.
+    /// The gateway URL selects the room. `room_id` is its local display name.
     pub async fn join_room(
         &mut self,
         room_id: &str,
         doc: Arc<RwLock<LoroDoc>>,
     ) -> Result<RoomHandle<T>, SyncError> {
-        if !self.is_connected() {
-            return Err(SyncError::NotConnected);
-        }
-
-        info!(room_id = %room_id, "Joining room");
-
-        let transport = self
-            .transport
-            .as_ref()
-            .ok_or(SyncError::NotConnected)?
-            .clone();
-        let event_tx = self
-            .event_tx
-            .as_ref()
-            .ok_or(SyncError::NotConnected)?
-            .clone();
-
-        // Plain server — send room join message
-        let join_msg = serde_json::json!({ "room": room_id });
-        transport
-            .write()
-            .await
-            .send_text(join_msg.to_string())
-            .await?;
-
-        // Create room event channel
-        let (room_event_tx, room_event_rx) = mpsc::unbounded_channel();
-
-        let handle = RoomHandle {
-            room_id: room_id.to_string(),
+        let conn = self.connection.clone().ok_or(SyncError::NotConnected)?;
+        let mut receiver = self
+            .receiver
+            .take()
+            .ok_or_else(|| SyncError::ProtocolError("gateway already joined".into()))?;
+        // One pending participant notification, then room for an error and
+        // disconnect even when a client only reads the document.
+        let (events, rx) = mpsc::channel(3);
+        let state = Arc::new(RoomState {
             doc,
-            _transport: transport,
-            event_tx,
-            room_event_rx: RwLock::new(room_event_rx),
-            _room_event_tx: room_event_tx,
-            connection_id: self.connection_id.load(Ordering::SeqCst),
-        };
-
-        info!(room_id = %room_id, "Joined room");
-        Ok(handle)
-    }
-
-    /// Background event loop for processing messages.
-    async fn event_loop(
-        transport: Arc<RwLock<T>>,
-        mut receiver: T::Receiver,
-        mut event_rx: mpsc::UnboundedReceiver<ClientEvent>,
-        connected: Arc<AtomicBool>,
-    ) {
-        loop {
-            tokio::select! {
-                // Handle incoming messages
-                msg = receiver.next() => {
-                    match msg {
-                        Some(Ok(TransportMessage::Binary(data))) => {
-                            debug!(len = data.len(), "Received binary message");
-                            // Handle in room handle
-                        }
-                        Some(Ok(TransportMessage::Text(text))) => {
-                            debug!(len = text.len(), "Received text message");
-                            // Handle in room handle
-                        }
-                        Some(Err(e)) => {
-                            error!(error = %e, "Transport error");
-                            break;
-                        }
-                        None => {
-                            debug!("Transport stream ended");
-                            break;
-                        }
-                    }
-                }
-
-                // Handle outgoing events
-                event = event_rx.recv() => {
-                    match event {
-                        Some(ClientEvent::SendLoroUpdate(data)) => {
-                            let mut msg = LORO_PREFIX.to_vec();
-                            msg.extend_from_slice(&data);
-                            if let Err(e) = transport.write().await.send_binary(msg).await {
-                                error!(error = %e, "Failed to send Loro update");
-                            }
-                        }
-                        Some(ClientEvent::SendEphemeral(text)) => {
-                            let mut msg = EPHEMERAL_PREFIX.to_vec();
-                            msg.extend_from_slice(text.as_bytes());
-                            if let Err(e) = transport.write().await.send_binary(msg).await {
-                                error!(error = %e, "Failed to send ephemeral message");
-                            }
-                        }
-                        Some(ClientEvent::Disconnect) | None => {
-                            debug!("Event loop shutting down");
-                            break;
-                        }
-                    }
+            known: Mutex::new(VersionVector::default()),
+            participants: watch::channel(Vec::new()).0,
+        });
+        let initial = tokio::time::timeout(JOIN_TIMEOUT, async {
+            loop {
+                let msg = receiver.next().await.ok_or(SyncError::NotConnected)??;
+                if state.receive(msg, &events, conn.id).await? {
+                    return Ok(());
                 }
             }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(SyncError::ProtocolError(
+                "missing initial participants".into(),
+            ))
+        });
+        if let Err(e) = initial {
+            self.disconnect().await.ok();
+            return Err(e);
         }
-
-        connected.store(false, Ordering::SeqCst);
+        let handle = RoomHandle {
+            room_id: room_id.into(),
+            state: state.clone(),
+            conn: conn.clone(),
+            events: Mutex::new(rx),
+        };
+        let mut connected = conn.connected.subscribe();
+        tokio::spawn(async move {
+            loop {
+                let result = tokio::select! {
+                    _ = connected.changed() => break,
+                    _ = events.closed() => break,
+                    msg = receiver.next() => match msg {
+                        Some(Ok(msg)) => state.receive(msg, &events, conn.id).await,
+                        Some(Err(e)) => Err(e),
+                        None => break,
+                    },
+                };
+                if let Err(e) = result {
+                    let _ = events.try_send(Notification::Error(e));
+                    break;
+                }
+            }
+            conn.close().await.ok();
+            let _ = events.try_send(Notification::Disconnected);
+        });
+        Ok(handle)
     }
 }
 
-/// Handle for interacting with a room.
+enum Notification {
+    Participants,
+    Error(SyncError),
+    Disconnected,
+}
+
+struct RoomState {
+    doc: Arc<RwLock<LoroDoc>>,
+    // The local document can already contain unsent changes at import time.
+    // Only the versions in the relay's blob are known to be there.
+    known: Mutex<VersionVector>,
+    participants: watch::Sender<Vec<Participant>>,
+}
+
+impl RoomState {
+    async fn import(&self, update: &[u8]) -> Result<(), SyncError> {
+        let meta = LoroDoc::decode_import_blob_meta(update, false)
+            .map_err(|e| SyncError::DocumentError(e.to_string()))?;
+        let mut known = self.known.lock().await;
+        self.doc
+            .write()
+            .await
+            .import(update)
+            .map_err(|e| SyncError::DocumentError(e.to_string()))?;
+        known.merge(&meta.partial_end_vv);
+        Ok(())
+    }
+
+    async fn receive(
+        &self,
+        msg: TransportMessage,
+        events: &mpsc::Sender<Notification>,
+        id: u64,
+    ) -> Result<bool, SyncError> {
+        if let TransportMessage::Binary(bytes) = &msg {
+            if let Some(update) = bytes.strip_prefix(b"%LOR") {
+                self.import(update).await?;
+                return Ok(false);
+            }
+        }
+        let Some(data) = ephemeral(&msg).filter(|v| v["type"] == "participantsChanged") else {
+            return Ok(false);
+        };
+        let rows = data["participants"]
+            .as_array()
+            .ok_or_else(|| SyncError::ProtocolError("invalid participants list".into()))?;
+        let participants: Vec<_> = rows
+            .iter()
+            .filter_map(|row| {
+                let connection_id = row["actor_id"].as_u64()?;
+                Some(Participant {
+                    connection_id,
+                    is_self: connection_id == id,
+                    avatar_hue: row["avatar_hue"].as_f64().unwrap_or_default() as f32,
+                    avatar_shape: row["avatar_shape"]
+                        .as_u64()
+                        .and_then(|n| n.try_into().ok())
+                        .unwrap_or_default(),
+                })
+            })
+            .collect();
+        self.participants.send_replace(participants);
+        if events.capacity() == events.max_capacity() {
+            let _ = events.try_send(Notification::Participants);
+        }
+        Ok(true)
+    }
+}
+
+/// A joined room. Dropping the handle ends the receive loop.
 pub struct RoomHandle<T: Transport> {
     room_id: String,
-    doc: Arc<RwLock<LoroDoc>>,
-    _transport: Arc<RwLock<T>>,
-    event_tx: mpsc::UnboundedSender<ClientEvent>,
-    _room_event_tx: mpsc::UnboundedSender<RoomEvent>,
-    room_event_rx: RwLock<mpsc::UnboundedReceiver<RoomEvent>>,
-    connection_id: u64,
+    state: Arc<RoomState>,
+    conn: Arc<Connection<T>>,
+    events: Mutex<mpsc::Receiver<Notification>>,
 }
 
 impl<T: Transport> std::fmt::Debug for RoomHandle<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RoomHandle")
             .field("room_id", &self.room_id)
-            .field("connection_id", &self.connection_id)
+            .field("connection_id", &self.conn.id)
             .finish()
     }
 }
 
-impl<T: Transport + 'static> RoomHandle<T> {
-    /// Get the room ID.
+impl<T: Transport> RoomHandle<T> {
+    /// Get the room name.
     pub fn room_id(&self) -> &str {
         &self.room_id
     }
 
     /// Get the local connection ID.
     pub fn connection_id(&self) -> u64 {
-        self.connection_id
+        self.conn.id
     }
 
-    /// Get the Loro document.
+    /// The document updated by the background receiver.
     pub fn doc(&self) -> &Arc<RwLock<LoroDoc>> {
-        &self.doc
+        &self.state.doc
     }
 
-    /// Send a local document update to the server.
-    ///
-    /// Call this after making changes to the local document.
+    /// Send changes since the last successful send or import.
+    /// Release any document guard before awaiting this method.
     pub async fn sync_local_changes(&self) -> Result<(), SyncError> {
-        let doc = self.doc.read().await;
-        // Export snapshot for now - in production would track version vectors
-        let update = doc
-            .export(ExportMode::Snapshot)
-            .map_err(|e| SyncError::DocumentError(e.to_string()))?;
-        drop(doc);
-
-        if !update.is_empty() {
-            self.event_tx
-                .send(ClientEvent::SendLoroUpdate(update))
-                .map_err(|_| SyncError::NotConnected)?;
+        if !*self.conn.connected.borrow() {
+            return Err(SyncError::NotConnected);
         }
-
+        let mut known = self.state.known.lock().await;
+        let (update, version) = {
+            let doc = self.state.doc.read().await;
+            doc.commit();
+            let version = doc.oplog_vv();
+            if version == *known {
+                return Ok(());
+            }
+            let update = doc
+                .export(ExportMode::updates(&known))
+                .map_err(|e| SyncError::DocumentError(e.to_string()))?;
+            (update, version)
+        };
+        self.conn.send(b"%LOR", &update).await?;
+        *known = version;
         Ok(())
     }
 
-    /// Apply a remote update to the local document.
+    /// Import an update already known to the relay.
     pub async fn apply_remote_update(&self, update: &[u8]) -> Result<(), SyncError> {
-        let doc = self.doc.write().await;
-        doc.import(update)
-            .map_err(|e| SyncError::DocumentError(e.to_string()))?;
-        Ok(())
+        self.state.import(update).await
     }
 
-    /// Update local presence and broadcast to other participants.
+    /// Update presence using the relay's camel-case wire fields.
     pub async fn update_presence(&self, presence: Presence) -> Result<(), SyncError> {
-        let msg = serde_json::json!({
-            "type": "presence",
-            "data": presence,
-        });
-
-        self.event_tx
-            .send(ClientEvent::SendEphemeral(msg.to_string()))
-            .map_err(|_| SyncError::NotConnected)?;
-
-        Ok(())
+        self.broadcast(&json!({"type": "presence", "data": {
+            "avatarHue": presence.avatar_hue, "avatarShape": presence.avatar_shape
+        }}))
+        .await
     }
 
-    /// Broadcast a generic ephemeral message.
-    pub async fn broadcast<T2: serde::Serialize>(&self, event: &T2) -> Result<(), SyncError> {
-        let msg = serde_json::to_string(event)
-            .map_err(|e| SyncError::SerializationError(e.to_string()))?;
-
-        self.event_tx
-            .send(ClientEvent::SendEphemeral(msg))
-            .map_err(|_| SyncError::NotConnected)?;
-
-        Ok(())
+    /// Broadcast an ephemeral event.
+    pub async fn broadcast<E: serde::Serialize>(&self, event: &E) -> Result<(), SyncError> {
+        let data =
+            serde_json::to_vec(event).map_err(|e| SyncError::SerializationError(e.to_string()))?;
+        self.conn.send(b"%EPH", &data).await
     }
 
-    /// Get the list of participants in the room.
+    /// The most recent participant list, including this connection.
     pub fn participants(&self) -> Vec<Participant> {
-        // TODO: Track participants from ephemeral messages
-        Vec::new()
+        self.state.participants.borrow().clone()
     }
 
-    /// Receive the next room event.
+    /// Receive the next event. Pending presence updates coalesce to the latest list.
     pub async fn recv_event(&self) -> Option<RoomEvent> {
-        self.room_event_rx.write().await.recv().await
+        Some(match self.events.lock().await.recv().await? {
+            Notification::Participants => RoomEvent::ParticipantsChanged(self.participants()),
+            Notification::Error(error) => RoomEvent::Error(error),
+            Notification::Disconnected => RoomEvent::Disconnected,
+        })
     }
 
-    /// Leave the room.
+    /// Leave the room by closing its gateway connection.
     pub async fn leave(&self) -> Result<(), SyncError> {
-        info!(room_id = %self.room_id, "Leaving room");
-        // The server will handle cleanup when the connection is closed
-        Ok(())
+        self.conn.close().await
     }
 }
 

@@ -40,7 +40,7 @@ async fn connect_to_room(
     room: &str,
 ) -> (
     NativeTransport,
-    impl futures_util::Stream<Item = Result<TransportMessage, tether_client::SyncError>> + Unpin,
+    impl futures_util::Stream<Item = Result<TransportMessage, SyncError>> + Unpin,
 ) {
     let gateway_url = tether_client::resolve_gateway_url(&server_endpoint(), room)
         .await
@@ -68,31 +68,26 @@ fn parse_loro_update(msg: &TransportMessage) -> Option<Vec<u8>> {
             Some(data[4..].to_vec())
         }
         TransportMessage::Text(text) if text.starts_with("%LOR") => {
-            Some(text[4..].as_bytes().to_vec())
+            Some(text.as_bytes()[4..].to_vec())
         }
         _ => None,
     }
 }
 
 async fn collect_messages(
-    receiver: &mut (impl futures_util::Stream<Item = Result<TransportMessage, tether_client::SyncError>>
-              + Unpin),
+    receiver: &mut (impl futures_util::Stream<Item = Result<TransportMessage, SyncError>> + Unpin),
     timeout: Duration,
 ) -> Vec<TransportMessage> {
     let mut msgs = Vec::new();
     let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        match tokio::time::timeout_at(deadline, receiver.next()).await {
-            Ok(Some(Ok(msg))) => msgs.push(msg),
-            _ => break,
-        }
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout_at(deadline, receiver.next()).await {
+        msgs.push(msg);
     }
     msgs
 }
 
 async fn wait_for_ephemeral(
-    receiver: &mut (impl futures_util::Stream<Item = Result<TransportMessage, tether_client::SyncError>>
-              + Unpin),
+    receiver: &mut (impl futures_util::Stream<Item = Result<TransportMessage, SyncError>> + Unpin),
     predicate: impl Fn(&serde_json::Value) -> bool,
     timeout: Duration,
 ) -> serde_json::Value {
@@ -114,8 +109,7 @@ async fn wait_for_ephemeral(
 }
 
 async fn wait_for_loro_update(
-    receiver: &mut (impl futures_util::Stream<Item = Result<TransportMessage, tether_client::SyncError>>
-              + Unpin),
+    receiver: &mut (impl futures_util::Stream<Item = Result<TransportMessage, SyncError>> + Unpin),
     timeout: Duration,
 ) -> Vec<u8> {
     let deadline = tokio::time::Instant::now() + timeout;
@@ -257,7 +251,7 @@ async fn test_two_clients_see_each_other() {
         &mut r2,
         |j| {
             j["type"] == "participantsChanged"
-                && j["participants"].as_array().map_or(false, |a| a.len() == 2)
+                && j["participants"].as_array().is_some_and(|a| a.len() == 2)
         },
         Duration::from_secs(5),
     )
@@ -296,7 +290,7 @@ async fn test_presence_update_reflected() {
                 && j["participants"]
                     .as_array()
                     .and_then(|a| a.first())
-                    .map_or(false, |p| p["avatar_hue"] == 270.0)
+                    .is_some_and(|p| p["avatar_hue"] == 270.0)
         },
         Duration::from_secs(5),
     )
@@ -497,7 +491,7 @@ async fn join_and_sync(
     room: &str,
 ) -> (
     NativeTransport,
-    impl futures_util::Stream<Item = Result<TransportMessage, tether_client::SyncError>> + Unpin,
+    impl futures_util::Stream<Item = Result<TransportMessage, SyncError>> + Unpin,
     LoroDoc,
 ) {
     let (t, mut r) = connect_to_room(room).await;
@@ -508,8 +502,7 @@ async fn join_and_sync(
             Ok(Some(Ok(msg))) => {
                 if let Some(update) = parse_loro_update(&msg) {
                     doc.import(&update).unwrap();
-                } else if parse_ephemeral(&msg)
-                    .map_or(false, |j| j["type"] == "participantsChanged")
+                } else if parse_ephemeral(&msg).is_some_and(|j| j["type"] == "participantsChanged")
                 {
                     break;
                 }
@@ -533,7 +526,7 @@ async fn test_participant_leaving_is_reported() {
         &mut r1,
         |j| {
             j["type"] == "participantsChanged"
-                && j["participants"].as_array().map_or(false, |a| a.len() == 2)
+                && j["participants"].as_array().is_some_and(|a| a.len() == 2)
         },
         Duration::from_secs(5),
     )
@@ -544,7 +537,7 @@ async fn test_participant_leaving_is_reported() {
         &mut r1,
         |j| {
             j["type"] == "participantsChanged"
-                && j["participants"].as_array().map_or(false, |a| a.len() == 1)
+                && j["participants"].as_array().is_some_and(|a| a.len() == 1)
         },
         Duration::from_secs(5),
     )
@@ -670,4 +663,129 @@ async fn test_rejoining_client_catches_up() {
     );
     t2.close().await.unwrap();
     t3.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a running relay"]
+async fn sync_client_receives_initial_state_live_edits_and_presence() {
+    use std::sync::Arc;
+    use tether_client::{Presence, RoomEvent, RoomHandle, SyncClient};
+    use tokio::sync::RwLock;
+
+    async fn wait_for_presence(room: &RoomHandle<NativeTransport>, own: bool, hue: f32, shape: u8) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(RoomEvent::ParticipantsChanged(ps)) = room.recv_event().await {
+                if ps
+                    .iter()
+                    .any(|p| p.is_self == own && p.avatar_hue == hue && p.avatar_shape == shape)
+                {
+                    return;
+                }
+            }
+            panic!("participant stream interrupted");
+        })
+        .await
+        .expect("timed out waiting for presence");
+    }
+
+    let name = unique_room("high-level");
+    let url = tether_client::resolve_gateway_url(&server_endpoint(), &name)
+        .await
+        .unwrap();
+    let mut a = SyncClient::<NativeTransport>::new(&url);
+    a.connect().await.unwrap();
+    let first = a
+        .join_room(&name, Arc::new(RwLock::new(LoroDoc::new())))
+        .await
+        .unwrap();
+    first
+        .doc()
+        .write()
+        .await
+        .get_map("notes")
+        .insert("initial", 1)
+        .unwrap();
+    first.sync_local_changes().await.unwrap();
+
+    // A send can finish before the room processes the edit. Wait for the
+    // following presence message on the same socket before joining a peer
+    // that expects the edit in its initial snapshot.
+    first
+        .update_presence(Presence {
+            avatar_hue: 12.0,
+            avatar_shape: 1,
+        })
+        .await
+        .unwrap();
+    wait_for_presence(&first, true, 12.0, 1).await;
+
+    let mut b = SyncClient::<NativeTransport>::new(&url);
+    b.connect().await.unwrap();
+    // The relay can deliver its snapshot before join_room attaches the document.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let local = LoroDoc::new();
+    local.get_map("notes").insert("offline", 2).unwrap();
+    let second = b
+        .join_room(&name, Arc::new(RwLock::new(local)))
+        .await
+        .unwrap();
+    assert!(second
+        .doc()
+        .read()
+        .await
+        .get_map("notes")
+        .get("initial")
+        .is_some());
+    assert_eq!(second.participants().len(), 2);
+    assert!(second
+        .participants()
+        .iter()
+        .any(|p| p.is_self && p.connection_id == b.connection_id()));
+    second.sync_local_changes().await.unwrap();
+    first
+        .doc()
+        .write()
+        .await
+        .get_map("notes")
+        .insert("live", 3)
+        .unwrap();
+    first.sync_local_changes().await.unwrap();
+    first
+        .update_presence(Presence {
+            avatar_hue: 93.0,
+            avatar_shape: 4,
+        })
+        .await
+        .unwrap();
+
+    wait_for_presence(&second, false, 93.0, 4).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        assert!(second
+            .doc()
+            .read()
+            .await
+            .get_map("notes")
+            .get("live")
+            .is_some());
+        while first
+            .doc()
+            .read()
+            .await
+            .get_map("notes")
+            .get("offline")
+            .is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    second.leave().await.unwrap();
+    assert!(!b.is_connected());
+    assert!(second.sync_local_changes().await.is_err());
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), second.recv_event()).await,
+        Ok(Some(RoomEvent::Disconnected))
+    ));
+    a.disconnect().await.unwrap();
 }
