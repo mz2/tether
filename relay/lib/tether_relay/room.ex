@@ -1,8 +1,6 @@
 defmodule TetherRelay.Room do
   @moduledoc """
-  Room GenServer — equivalent of the Rivet room actor.
-
-  Each instance manages one collaboration room:
+  Each GenServer manages one collaboration room:
   - Holds the in-memory Loro document (via NIF resource)
   - Tracks WebSocket connections and per-client presence
   - Applies CRDT updates and broadcasts to peers

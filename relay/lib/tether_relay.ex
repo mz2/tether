@@ -1,8 +1,7 @@
 defmodule TetherRelay do
   @moduledoc """
-  Loro CRDT sync server — Elixir port of the Rivet-based TypeScript server.
+  Tether synchronizes Loro documents over WebSockets.
 
-  API-compatible with the Rust tether-client's RivetKit resolution flow:
   1. PUT /actors → resolves/creates actor, returns actor_id
   2. WebSocket /gateway/{actor_id}/websocket/ → room collaboration
   """

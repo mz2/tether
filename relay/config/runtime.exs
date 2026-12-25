@@ -1,6 +1,7 @@
 import Config
 
 config :tether_relay,
+  legacy_health: System.get_env("TETHER_LEGACY_HEALTH") == "1",
   port: String.to_integer(System.get_env("PORT") || "6420"),
   max_connections: String.to_integer(System.get_env("ROOM_MAX_CONNECTIONS") || "8"),
   max_message_size: String.to_integer(System.get_env("ROOM_MAX_MESSAGE_SIZE") || "#{256 * 1024}"),

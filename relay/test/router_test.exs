@@ -5,14 +5,13 @@ defmodule TetherRelay.RouterTest do
   alias TetherRelay.Router
 
   describe "GET /health" do
-    test "returns 200 with status ok and rivetkit-compatible marker" do
+    test "identifies the Tether relay" do
       conn = conn(:get, "/health")
       conn = Router.call(conn, Router.init([]))
 
       assert conn.status == 200
       assert {:ok, body} = Jason.decode(conn.resp_body)
-      assert body["status"] == "ok"
-      assert String.contains?(conn.resp_body, "rivetkit")
+      assert body == %{"server" => "tether", "status" => "ok"}
     end
   end
 

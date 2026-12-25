@@ -1,4 +1,4 @@
-//! Actor resolution for the RivetKit-compatible sync server protocol.
+//! Resolve a Tether room to its WebSocket gateway.
 //!
 //! Before connecting a WebSocket, the client must resolve a room name
 //! to a gateway WebSocket URL via a PUT /actors REST call:

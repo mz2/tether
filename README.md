@@ -99,9 +99,6 @@ dot-separated keys (`session.settings`), and JSON objects are stored as Loro's
 mergeable maps, so writers changing different fields, or creating the same
 path at the same moment, all keep their changes.
 
-The protocol's shape (`/actors`, `/gateway`) comes from RivetKit's actor
-resolution, which the relay replaced; it is kept so existing clients work.
-
 ## Repository
 
 | Path | What |

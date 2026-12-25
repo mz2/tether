@@ -2098,6 +2098,7 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "loro",
+ "reqwest",
  "serde_json",
  "tether-client",
  "tokio",

@@ -808,3 +808,24 @@ async fn credentials_reject_plaintext_and_unrelated_gateways_before_connecting()
         ));
     }
 }
+
+#[tokio::test]
+#[ignore = "needs a running relay"]
+async fn health_identifies_the_relay() {
+    let response = reqwest::get(format!(
+        "{}/health",
+        server_endpoint().trim_end_matches('/')
+    ))
+    .await
+    .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let server = if std::env::var("TETHER_LEGACY_HEALTH").as_deref() == Ok("1") {
+        "rivetkit-compatible"
+    } else {
+        "tether"
+    };
+    assert_eq!(
+        response.json::<serde_json::Value>().await.unwrap(),
+        serde_json::json!({"server": server, "status": "ok"})
+    );
+}

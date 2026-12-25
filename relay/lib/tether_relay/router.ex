@@ -1,6 +1,6 @@
 defmodule TetherRelay.Router do
   @moduledoc """
-  HTTP router implementing RivetKit-compatible endpoints:
+  HTTP endpoints for the Tether relay:
 
   - `PUT /actors`                          → resolve/create actor, returns actor_id
   - `GET /gateway/:actor_id/websocket/`    → WebSocket upgrade for room
@@ -49,14 +49,17 @@ defmodule TetherRelay.Router do
   # --- Health check ---
 
   get "/health" do
-    # Include "rivetkit" in the response body for compatibility with the
-    # Rust tether-client's health check, which looks for that string.
+    server =
+      if Application.get_env(:tether_relay, :legacy_health, false),
+        do: "rivetkit-compatible",
+        else: "tether"
+
     conn
     |> put_resp_content_type("application/json")
-    |> send_resp(200, Jason.encode!(%{"status" => "ok", "server" => "rivetkit-compatible"}))
+    |> send_resp(200, Jason.encode!(%{"status" => "ok", "server" => server}))
   end
 
-  # --- RivetKit actor resolution ---
+  # --- Actor resolution ---
   # The Rust client sends:
   #   PUT /actors
   #   {"name": "room", "key": "[\"room-name\"]", ...}
@@ -131,7 +134,7 @@ defmodule TetherRelay.Router do
 
   defp room_name_to_actor_id(room_name) do
     # Generate a deterministic actor ID from room name.
-    # Use a hash-based ID to match RivetKit's behavior of stable actor resolution.
+    # This ID also keys persisted snapshots, so it must remain stable.
     :crypto.hash(:sha256, room_name)
     |> Base.hex_encode32(case: :lower, padding: false)
     |> binary_part(0, 24)

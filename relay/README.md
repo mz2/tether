@@ -1,23 +1,20 @@
 # tether-relay
 
-The tether sync server: Loro CRDT rooms over WebSocket, in Elixir. The Rust
-`tether-client` (in `../client`) speaks its protocol; it keeps compatibility
-with RivetKit's actor resolution flow, where it started.
+The Elixir relay synchronizes Loro documents over WebSockets with
+[`tether-client`](../client).
 
 ## Architecture
 
 - **Plug + Bandit** — HTTP server and WebSocket handling
-- **GenServer per room** — equivalent to Rivet's actor model
+- **GenServer per room** — document state, connections and presence
 - **Rustler NIF** — Loro CRDT operations via Rust FFI
 - **Postgrex** — optional PostgreSQL persistence (graceful degradation to in-memory)
 
-## API Compatibility
-
-The server implements the RivetKit actor resolution protocol:
+## HTTP endpoints
 
 1. `PUT /actors` — resolves/creates a room actor, returns `actor_id`
 2. `GET /gateway/{actor_id}/websocket/` — WebSocket upgrade for room collaboration
-3. `GET /health` — health check
+3. `GET /health` — returns `{"server":"tether","status":"ok"}` by default
 
 ### Wire Protocol
 
@@ -78,6 +75,7 @@ alone never proves authorisation.
 |---|---|---|
 | `BIND_IP` | All interfaces | Literal IPv4 or IPv6 listen address. Invalid values stop startup. |
 | `PORT` | `6420` | Server port |
+| `TETHER_LEGACY_HEALTH` | unset | Set to `1` before upgrading a relay whose clients require the previous health marker. |
 | `TETHER_TOKEN_SHA256` | unset | Optional application credential digest |
 | `DATABASE_URL` | _(none)_ | PostgreSQL connection URL |
 | `ROOM_MAX_CONNECTIONS` | `8` | Max WebSocket connections per room |
