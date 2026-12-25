@@ -68,14 +68,18 @@ store, then remove the temporary file with `rm -- "$token_file"`.
 
 Check the selected model with `juju status`. Reuse an existing PostgreSQL
 provider or deploy [Canonical's PostgreSQL K8s charm](https://canonical.com/data/postgresql/docs/latest/explanation/interfaces-and-endpoints/)
-as `pg`. Only the database charm needs `--trust` in this example.
+as `pg`. Only the database charm needs `--trust` in this example. Set
+`ARCH` to match both the bundle and the target nodes. On an ARM64-only
+cluster, an implicit AMD64 constraint can leave PostgreSQL pending.
 
 ```sh
-juju deploy postgresql-k8s pg --channel 16/stable --trust
-juju deploy ./tether-k8s_amd64.charm tether \
+ARCH=amd64  # or arm64
+juju deploy postgresql-k8s pg --channel 16/stable --trust --constraints "arch=$ARCH"
+juju deploy "./tether-k8s_${ARCH}.charm" tether --constraints "arch=$ARCH" \
   --resource relay-image="$IMAGE" --config token-sha256="$digest"
 juju integrate tether:database pg:database
 juju status --relations
+# Once the database and relay units are active
 juju ssh --container relay tether/0 wget -qO- http://127.0.0.1:6420/ready
 ```
 
@@ -87,7 +91,11 @@ The charm follows the provider's TLS setting. It verifies the server using
 the relation CA or system trust store when TLS is advertised. For deployments
 that require encrypted database traffic, enable TLS on the provider and add
 `--config require-database-tls=true` to **the initial Tether deploy**. This
-blocks startup if the provider offers plaintext only.
+blocks startup if the provider offers plaintext only. With PostgreSQL K8s
+16/stable, integrate `pg:client-certificates` with your certificate provider's
+`certificates` endpoint. PostgreSQL's peer certificates cover a separate
+connection. Keep using a TLS proxy or encrypted mesh for the application
+connection to the relay.
 
 ## Connect and operate
 
@@ -109,6 +117,28 @@ blocks startup if the provider offers plaintext only.
   cutover with the backend. The relay restarts and clients must reconnect.
   To adjust the per-room connection cap, use `juju config tether max-connections=16`
   (default 8).
+
+## Validate a rollout
+
+Use a disposable model with synthetic documents. These checks ran on
+MicroK8s 1.34 with Juju 3.6.31, PostgreSQL K8s 16/stable and the ARM64 bundle.
+
+1. Check that the service is a ClusterIP. Call `GET /ready` and expect 200.
+   An unauthenticated `PUT /actors` should return 401.
+2. Connect with a test application, write a distinctive document and
+   disconnect. Wait for a successful save before restarting anything.
+3. Rotate the application token. Verify that the old credential gets 401
+   and that a fresh client using the new credential can read the document.
+4. Replace the relay pod in the test namespace. Wait for a different pod
+   UID and a successful readiness check. Read the stored document again
+   with a fresh client to rule out a cached copy.
+5. In a test model that starts with plaintext PostgreSQL, require TLS and
+   check that the unit blocks. Integrate the client certificate provider
+   and wait for recovery. Verify that the document is still readable.
+6. In the disposable model only, remove the database relation. Check that
+   the relay stops and `/app/data/postgres.json` disappears. Wait for the
+   old relation to disappear from `juju status --relations` before integrating
+   again. Verify readiness and document contents with the new credentials.
 
 ## Test locally
 
